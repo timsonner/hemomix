@@ -1,0 +1,67 @@
+namespace hemomix
+
+pub const SILENCE_DB: f64 = -120.0
+pub const DEFAULT_SR: u32 = 48000
+pub const EQ_BAND_COUNT: u64 = 10
+
+pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    std.f64.clamp(x, lo, hi)
+}
+
+pub fn db_to_lin(db: f64) -> f64 {
+    if db <= SILENCE_DB { 0.0 } else { std.f64.pow(10.0, db / 20.0) }
+}
+
+pub fn lin_to_db(amp: f64) -> f64 {
+    if !(amp > 1.0e-12) { std.f64.NEG_INFINITY } else { 20.0 * std.f64.log10(amp) }
+}
+
+pub fn finite_or_zero(x: f64) -> f64 {
+    if std.f64.is_finite(x) { x } else { 0.0 }
+}
+
+pub fn ms_to_samples(ms: f64, sample_rate: u32) -> u64 {
+    if !(ms > 0.0) || sample_rate == 0 { 0 } else { (ms * 0.001 * sample_rate.to_f64() + 0.5).to_u64() }
+}
+
+pub fn time_coeff(ms: f64, sample_rate: u32) -> f64 {
+    let samples = ms * 0.001 * sample_rate.to_f64()
+    if !(samples > 0.0) { 0.0 } else { std.f64.exp(-1.0 / samples) }
+}
+
+pub fn balance_pan(pan: f64) -> (f64, f64) {
+    let p = clamp_f64(pan, -1.0, 1.0)
+    if p <= 0.0 {
+        (1.0, 1.0 + p)
+    } else {
+        (1.0 - p, 1.0)
+    }
+}
+
+pub fn sanitize_sr(sample_rate: u32) -> u32 {
+    if sample_rate == 0 { DEFAULT_SR } else { sample_rate }
+}
+
+pub fn nyquist_limit(freq_hz: f64, sample_rate: u32) -> f64 {
+    let sr = sanitize_sr(sample_rate).to_f64()
+    clamp_f64(freq_hz, 10.0, sr * 0.45)
+}
+
+pub fn format_db(x: f64) -> str {
+    if !std.f64.is_finite(x) { "-inf" } else { std.text.show(x) }
+}
+
+pub fn default_eq_freq(index: u64) -> f64 {
+    match index {
+        0 => 31.5,
+        1 => 63.0,
+        2 => 125.0,
+        3 => 250.0,
+        4 => 500.0,
+        5 => 1000.0,
+        6 => 2000.0,
+        7 => 4000.0,
+        8 => 8000.0,
+        _ => 16000.0,
+    }
+}

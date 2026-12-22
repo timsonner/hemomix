@@ -1,0 +1,48 @@
+namespace hemomix
+
+@derive(Copy, Eq)
+pub struct MeterReading {
+    pub peak_dbfs: f64 = std.f64.NEG_INFINITY
+    pub rms_dbfs: f64 = std.f64.NEG_INFINITY
+    pub peak_lin: f64 = 0.0
+    pub rms_lin: f64 = 0.0
+}
+
+@derive(Copy)
+pub struct Meter {
+    peak: f64 = 0.0
+    sum_sq: f64 = 0.0
+    count: u64 = 0
+}
+
+pub fn Meter.new() -> Meter {
+    Meter {}
+}
+
+pub fn Meter.push(mut m: Meter, l: f64, r: f64) {
+    let al = l.abs()
+    let ar = r.abs()
+    if al > m.peak { m.peak = al }
+    if ar > m.peak { m.peak = ar }
+    m.sum_sq = m.sum_sq + l * l + r * r
+    m.count += 2
+}
+
+pub fn Meter.reading(m: Meter) -> MeterReading {
+    let rms = if m.count == 0 { 0.0 } else { std.f64.sqrt(m.sum_sq / m.count.to_f64()) }
+    MeterReading {
+        peak_dbfs: lin_to_db(m.peak)
+        rms_dbfs: lin_to_db(rms)
+        peak_lin: m.peak
+        rms_lin: rms
+    }
+}
+
+priv fn measure_buffer(samples: [f64]) -> MeterReading {
+    let m = Meter.new()
+    let frames = samples.len() / 2
+    for i in 0..frames {
+        m.push(samples[i * 2], samples[i * 2 + 1])
+    }
+    m.reading()
+}

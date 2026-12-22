@@ -1,0 +1,81 @@
+namespace hemomix
+
+@derive(cli.Command)
+@cli.Command(name: "hemomix", version: "0.1.0", about: "Offline Blood mixer for Mix Mic scenes")
+pub enum Cmd {
+    Mix {
+        @cli.Command(short: "s", long: "scene", help: "Hemomix JSON scene path")
+        scene: str = ""
+        @cli.Command(short: "o", long: "out", help: "Mixed stereo WAV output path")
+        out: str = "mix.wav"
+        @cli.Command(positional: true, help: "Input stereo WAV files")
+        inputs: Vec<str>
+    }
+    InitScene {
+        @cli.Command(short: "o", long: "out", help: "Scene JSON output path")
+        out: str = "scene.json"
+    }
+}
+
+priv fn collect_inputs(scene: Scene, cli_inputs: Vec<str>) -> Vec<str> fails { MixError } {
+    if cli_inputs.len() > 0 {
+        return cli_inputs.clone()
+    }
+    let paths: Vec<str> = []
+    for strip in scene.strips {
+        if strip.source.is_empty() {
+            fail mix_error("no input WAVs given and strip '${strip.name}' has an empty source")
+        }
+        paths.push(strip.source.clone())
+    }
+    if paths.len() == 0 {
+        fail mix_error("mix requires at least one input WAV")
+    }
+    paths
+}
+
+priv fn run_mix(scene_path: str, out_path: str, cli_inputs: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { MixError } {
+    let scene = if scene_path.is_empty() { default_scene() } else { load_scene(scene_path)? }
+    let paths = collect_inputs(scene, cli_inputs)?
+    let bufs: Vec<StereoBuf> = []
+    for path in paths {
+        bufs.push(read_wav(path)?)
+    }
+    let report = mix_inputs(scene, bufs)?
+    write_wav(out_path, report.output)?
+    try { std.sys.Stdio.write_out(format_report(report))? } catch {
+        std.sys.IoError { .. } => fail mix_error("failed to write telemetry")
+    }
+}
+
+priv fn run_init_scene(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { MixError } {
+    let scene = default_scene()
+    save_scene(path, scene)?
+    try { std.sys.Stdio.write_out("wrote $path\n")? } catch {
+        std.sys.IoError { .. } => fail mix_error("failed to write status")
+    }
+}
+
+priv fn run_cmd(cmd: Cmd) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        match cmd {
+            .Mix { scene, out, inputs } => run_mix(scene, out, inputs)?,
+            .InitScene { out } => run_init_scene(out)?,
+        }
+        0
+    } catch {
+        MixError { detail } => {
+            std.sys.Stdio.eprintln(detail)
+            1
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        let cmd = cli.parse<Cmd>(std.os.args())?
+        run_cmd(cmd)
+    } catch {
+        u => cli.report(u),
+    }
+}

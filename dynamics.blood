@@ -1,0 +1,226 @@
+namespace hemomix
+
+@derive(Copy)
+pub struct Ramp {
+    pub current: f64 = 1.0
+    pub target: f64 = 1.0
+    pub step: f64 = 0.0
+    pub remaining: u64 = 0
+}
+
+pub fn Ramp.at(gain: f64) -> Ramp {
+    Ramp { current: gain, target: gain }
+}
+
+pub fn Ramp.set_target(mut r: Ramp, target: f64, samples: u64) {
+    r.target = target
+    if samples == 0 || (r.current - r.target).abs() < 1.0e-15 {
+        r.current = r.target
+        r.step = 0.0
+        r.remaining = 0
+    } else {
+        r.step = (r.target - r.current) / samples.to_f64()
+        r.remaining = samples
+    }
+}
+
+pub fn Ramp.tick(mut r: Ramp) -> f64 {
+    if r.remaining > 0 {
+        r.current = r.current + r.step
+        r.remaining -= 1
+        if r.remaining == 0 { r.current = r.target }
+    } else {
+        r.current = r.target
+    }
+    r.current
+}
+
+pub struct Compressor {
+    pub enabled: bool = false
+    pub threshold_db: f64 = -18.0
+    pub ratio: f64 = 4.0
+    pub attack_ms: f64 = 10.0
+    pub release_ms: f64 = 100.0
+    pub makeup_db: f64 = 0.0
+    pub env: f64 = 0.0
+    pub gain_reduction_db: f64 = 0.0
+    attack_c: f64 = 0.0
+    release_c: f64 = 0.0
+    sample_rate: u32 = 48000
+}
+
+pub fn Compressor.from_config(cfg: CompConfig, sample_rate: u32) -> Compressor {
+    let c = Compressor {
+        enabled: cfg.enabled
+        threshold_db: cfg.threshold_db
+        ratio: if cfg.ratio < 1.0 { 1.0 } else { cfg.ratio }
+        attack_ms: cfg.attack_ms
+        release_ms: cfg.release_ms
+        makeup_db: cfg.makeup_db
+        sample_rate: sanitize_sr(sample_rate)
+    }
+    c.attack_c = time_coeff(c.attack_ms, c.sample_rate)
+    c.release_c = time_coeff(c.release_ms, c.sample_rate)
+    c
+}
+
+pub fn Compressor.step(mut c: Compressor, l: f64, r: f64) -> (f64, f64) {
+    if !c.enabled {
+        c.gain_reduction_db = 0.0
+        return (l, r)
+    }
+    let det = std.f64.max(l.abs(), r.abs())
+    if det > c.env {
+        c.env = c.attack_c * c.env + (1.0 - c.attack_c) * det
+    } else {
+        c.env = c.release_c * c.env + (1.0 - c.release_c) * det
+    }
+    let env_db = lin_to_db(c.env)
+    let over = if std.f64.is_finite(env_db) { env_db - c.threshold_db } else { -120.0 }
+    let gr = if over > 0.0 { over * (1.0 - 1.0 / c.ratio) } else { 0.0 }
+    c.gain_reduction_db = gr
+    let g = db_to_lin(-gr + c.makeup_db)
+    (l * g, r * g)
+}
+
+@derive(Copy)
+priv struct TruePeakHist {
+    l0: f64 = 0.0
+    l1: f64 = 0.0
+    l2: f64 = 0.0
+    l3: f64 = 0.0
+    r0: f64 = 0.0
+    r1: f64 = 0.0
+    r2: f64 = 0.0
+    r3: f64 = 0.0
+}
+
+priv fn cubic_at(y0: f64, y1: f64, y2: f64, y3: f64, t: f64) -> f64 {
+    let a = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3
+    let b = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3
+    let c = -0.5 * y0 + 0.5 * y2
+    let d = y1
+    ((a * t + b) * t + c) * t + d
+}
+
+priv fn interp_peak(y0: f64, y1: f64, y2: f64, y3: f64) -> f64 {
+    let peak = y2.abs()
+    let p1 = cubic_at(y0, y1, y2, y3, 0.25).abs()
+    let p2 = cubic_at(y0, y1, y2, y3, 0.50).abs()
+    let p3 = cubic_at(y0, y1, y2, y3, 0.75).abs()
+    if p1 > peak { peak = p1 }
+    if p2 > peak { peak = p2 }
+    if p3 > peak { peak = p3 }
+    peak
+}
+
+priv fn TruePeakHist.push(mut h: TruePeakHist, l: f64, r: f64) -> f64 {
+    h.l0 = h.l1
+    h.l1 = h.l2
+    h.l2 = h.l3
+    h.l3 = l
+    h.r0 = h.r1
+    h.r1 = h.r2
+    h.r2 = h.r3
+    h.r3 = r
+    let pl = interp_peak(h.l0, h.l1, h.l2, h.l3)
+    let pr = interp_peak(h.r0, h.r1, h.r2, h.r3)
+    std.f64.max(pl, pr)
+}
+
+pub struct Limiter {
+    pub enabled: bool = true
+    pub ceiling_db: f64 = -1.0
+    pub lookahead_ms: f64 = 5.0
+    pub ceiling_lin: f64 = 0.8912509381337456
+    delay: u64 = 0
+    write: u64 = 0
+    filled: u64 = 0
+    buf_l: Vec<f64> = []
+    buf_r: Vec<f64> = []
+    gain: f64 = 1.0
+    release_c: f64 = 0.0
+    hist: TruePeakHist = TruePeakHist {}
+    sample_rate: u32 = 48000
+}
+
+pub fn Limiter.from_config(enabled: bool, ceiling_db: f64, lookahead_ms: f64, sample_rate: u32) -> Limiter {
+    let sr = sanitize_sr(sample_rate)
+    let ceil_db = clamp_f64(ceiling_db, -24.0, 0.0)
+    let la_ms = clamp_f64(lookahead_ms, 0.0, 20.0)
+    let delay = ms_to_samples(la_ms, sr)
+    let cap = if delay == 0 { 1 } else { delay }
+    Limiter {
+        enabled
+        ceiling_db: ceil_db
+        lookahead_ms: la_ms
+        ceiling_lin: db_to_lin(ceil_db)
+        delay
+        buf_l: Vec.filled(cap, 0.0)
+        buf_r: Vec.filled(cap, 0.0)
+        release_c: time_coeff(50.0, sr)
+        sample_rate: sr
+    }
+}
+
+pub fn Limiter.latency(lim: Limiter) -> u64 {
+    if lim.enabled { lim.delay } else { 0 }
+}
+
+priv fn Limiter.advance_gain(mut lim: Limiter, peak: f64) {
+    let target = if peak > lim.ceiling_lin && peak > 1.0e-12 { lim.ceiling_lin / peak } else { 1.0 }
+    if target < lim.gain {
+        lim.gain = target
+    } else {
+        lim.gain = lim.release_c * lim.gain + (1.0 - lim.release_c) * target
+        if lim.gain > 1.0 { lim.gain = 1.0 }
+    }
+}
+
+pub fn Limiter.step(mut lim: Limiter, l: f64, r: f64) -> (f64, f64) {
+    if !lim.enabled {
+        return (l, r)
+    }
+    let peak = lim.hist.push(l, r)
+    lim.advance_gain(peak)
+    if lim.delay == 0 {
+        let ol = l * lim.gain
+        let orr = r * lim.gain
+        (clamp_sample(ol, lim.ceiling_lin), clamp_sample(orr, lim.ceiling_lin))
+    } else {
+        let cap = lim.buf_l.len()
+        let out_l = if lim.filled >= lim.delay { lim.buf_l[lim.write] } else { 0.0 }
+        let out_r = if lim.filled >= lim.delay { lim.buf_r[lim.write] } else { 0.0 }
+        lim.buf_l[lim.write] = l
+        lim.buf_r[lim.write] = r
+        lim.write = lim.write + 1
+        if lim.write >= cap { lim.write = 0 }
+        if lim.filled < lim.delay { lim.filled += 1 }
+        let ol = out_l * lim.gain
+        let orr = out_r * lim.gain
+        (clamp_sample(ol, lim.ceiling_lin), clamp_sample(orr, lim.ceiling_lin))
+    }
+}
+
+priv fn clamp_sample(x: f64, ceiling: f64) -> f64 {
+    if x > ceiling { ceiling } else if x < -ceiling { -ceiling } else { x }
+}
+
+pub fn Limiter.flush_frame(mut lim: Limiter) -> (f64, f64) {
+    lim.step(0.0, 0.0)
+}
+
+priv fn measure_true_peak(samples: [f64]) -> f64 {
+    let frames = samples.len() / 2
+    let hist = TruePeakHist {}
+    let peak = 0.0
+    for i in 0..frames {
+        let p = hist.push(samples[i * 2], samples[i * 2 + 1])
+        if p > peak { peak = p }
+    }
+    for _ in 0..4 {
+        let p = hist.push(0.0, 0.0)
+        if p > peak { peak = p }
+    }
+    peak
+}

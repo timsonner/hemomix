@@ -1,0 +1,234 @@
+namespace hemomix
+
+priv fn near(a: f64, b: f64, eps: f64) -> bool {
+    (a - b).abs() <= eps
+}
+
+priv fn dry_scene(strips: u64) -> Scene {
+    let scene = default_scene()
+    scene.master.limiter_enabled = false
+    scene.master.comp.enabled = false
+    scene.strips = []
+    for i in 0..strips {
+        scene.strips.push(default_strip("s${i}"))
+    }
+    scene
+}
+
+test "unity gain preserves a quiet sine" {
+    let src = sine_stereo(48000, 2048, 1000.0, 0.1)
+    let report = mix_inputs(dry_scene(1), [src.clone()])?
+    assert report.output.frames() == src.frames()
+    for i in 0..src.samples.len() {
+        assert near(report.output.samples[i], src.samples[i], 1.0e-9)
+    }
+}
+
+test "mute zeros a strip" {
+    let scene = dry_scene(1)
+    scene.strips[0].mute = true
+    let src = sine_stereo(48000, 1024, 440.0, 0.5)
+    let report = mix_inputs(scene, [src])?
+    let reading = measure_buffer(report.output.samples.view_of())
+    assert reading.peak_lin < 1.0e-9
+}
+
+test "fader ramp is linear and bounded" {
+    let ramp = Ramp.at(0.0)
+    ramp.set_target(1.0, 100)
+    let prev = 0.0
+    let max_step = 0.0
+    for _ in 0..100 {
+        let g = ramp.tick()
+        let step = (g - prev).abs()
+        if step > max_step { max_step = step }
+        assert g + 1.0e-12 >= prev
+        prev = g
+    }
+    assert near(ramp.current, 1.0, 1.0e-12)
+    assert max_step <= 0.0100001
+    assert max_step >= 0.009
+}
+
+test "balance pan law keeps center at unity and hard pans one side" {
+    let center = balance_pan(0.0)
+    assert near(center.0, 1.0, 1.0e-12)
+    assert near(center.1, 1.0, 1.0e-12)
+    let left = balance_pan(-1.0)
+    assert near(left.0, 1.0, 1.0e-12)
+    assert near(left.1, 0.0, 1.0e-12)
+    let right = balance_pan(1.0)
+    assert near(right.0, 0.0, 1.0e-12)
+    assert near(right.1, 1.0, 1.0e-12)
+    let half = balance_pan(-0.5)
+    assert near(half.0, 1.0, 1.0e-12)
+    assert near(half.1, 0.5, 1.0e-12)
+}
+
+test "hard left pan silences the right channel" {
+    let scene = dry_scene(1)
+    scene.strips[0].pan = -1.0
+    let src = sine_stereo(48000, 1024, 440.0, 0.25)
+    let report = mix_inputs(scene, [src.clone()])?
+    let peak_r = 0.0
+    let peak_l = 0.0
+    for i in 0..report.output.frames() {
+        let al = report.output.samples[i * 2].abs()
+        let ar = report.output.samples[i * 2 + 1].abs()
+        if al > peak_l { peak_l = al }
+        if ar > peak_r { peak_r = ar }
+    }
+    assert peak_l > 0.2
+    assert peak_r < 1.0e-9
+}
+
+test "high-pass attenuates lows and passes highs" {
+    let low = sine_stereo(48000, 4096, 40.0, 0.5)
+    let high = sine_stereo(48000, 4096, 4000.0, 0.5)
+    let scene_low = dry_scene(1)
+    scene_low.strips[0].hpf_enabled = true
+    scene_low.strips[0].hpf_hz = 200.0
+    let scene_high = scene_low.clone()
+    let out_low = mix_inputs(scene_low, [low])?
+    let out_high = mix_inputs(scene_high, [high])?
+    let low_m = measure_buffer(out_low.output.samples.view_of()[2048..])
+    let high_m = measure_buffer(out_high.output.samples.view_of()[2048..])
+    assert low_m.rms_lin < 0.08
+    assert high_m.rms_lin > 0.30
+}
+
+test "eq peak boost raises the band center more than a distant tone" {
+    let scene_on = dry_scene(1)
+    scene_on.strips[0].eq_enabled = true
+    scene_on.strips[0].eq[5].gain_db = 12.0
+    scene_on.strips[0].eq[5].freq_hz = 1000.0
+    scene_on.strips[0].eq[5].q = 1.0
+    let scene_off = dry_scene(1)
+    let tone = sine_stereo(48000, 8192, 1000.0, 0.1)
+    let far = sine_stereo(48000, 8192, 8000.0, 0.1)
+    let on_tone = mix_inputs(scene_on, [tone.clone()])?
+    let off_tone = mix_inputs(scene_off, [tone])?
+    let on_far = mix_inputs(scene_on, [far.clone()])?
+    let off_far = mix_inputs(scene_off, [far])?
+    let on_tone_rms = measure_buffer(on_tone.output.samples.view_of()[2048..]).rms_lin
+    let off_tone_rms = measure_buffer(off_tone.output.samples.view_of()[2048..]).rms_lin
+    let on_far_rms = measure_buffer(on_far.output.samples.view_of()[2048..]).rms_lin
+    let off_far_rms = measure_buffer(off_far.output.samples.view_of()[2048..]).rms_lin
+    assert on_tone_rms > off_tone_rms * 2.5
+    assert on_far_rms < off_far_rms * 1.4
+}
+
+test "compressor reduces a signal above threshold" {
+    let scene = dry_scene(1)
+    scene.strips[0].comp.enabled = true
+    scene.strips[0].comp.threshold_db = -18.0
+    scene.strips[0].comp.ratio = 4.0
+    scene.strips[0].comp.attack_ms = 1.0
+    scene.strips[0].comp.release_ms = 50.0
+    let src = sine_stereo(48000, 8192, 440.0, 0.9)
+    let dry = mix_inputs(dry_scene(1), [src.clone()])?
+    let wet = mix_inputs(scene, [src])?
+    let dry_m = measure_buffer(dry.output.samples.view_of()[2048..])
+    let wet_m = measure_buffer(wet.output.samples.view_of()[2048..])
+    assert wet_m.peak_lin < dry_m.peak_lin * 0.7
+}
+
+test "limiter enforces the configured ceiling" {
+    let scene = default_scene()
+    scene.strips = [default_strip("hot")]
+    scene.master.limiter_enabled = true
+    scene.master.limiter_ceiling_db = -6.0
+    scene.master.limiter_lookahead_ms = 5.0
+    scene.master.comp.enabled = false
+    let src = sine_stereo(48000, 8192, 440.0, 0.95)
+    let report = mix_inputs(scene, [src])?
+    let ceiling = db_to_lin(-6.0)
+    let reading = measure_buffer(report.output.samples.view_of())
+    assert reading.peak_lin <= ceiling + 1.0e-6
+    let tp = measure_true_peak(report.output.samples.view_of())
+    assert tp <= ceiling + 0.02
+}
+
+test "dbfs meter matches a minus 20 dbfs sine" {
+    let amp = db_to_lin(-20.0)
+    let src = sine_stereo(48000, 48000, 1000.0, amp)
+    let reading = measure_buffer(src.samples.view_of())
+    assert near(reading.peak_dbfs, -20.0, 0.05)
+    assert near(reading.rms_dbfs, -23.0103, 0.08)
+}
+
+test "minus 6 db fader halves amplitude" {
+    let scene = dry_scene(1)
+    scene.strips[0].fader_db = -6.020599913279624
+    let src = sine_stereo(48000, 2048, 440.0, 0.4)
+    let dry = mix_inputs(dry_scene(1), [src.clone()])?
+    let wet = mix_inputs(scene, [src])?
+    let dry_m = measure_buffer(dry.output.samples.view_of())
+    let wet_m = measure_buffer(wet.output.samples.view_of())
+    assert near(wet_m.peak_lin, dry_m.peak_lin * 0.5, 1.0e-4)
+}
+
+test "master compressor reduces the summed bus" {
+    let scene = dry_scene(1)
+    scene.master.comp.enabled = true
+    scene.master.comp.threshold_db = -18.0
+    scene.master.comp.ratio = 4.0
+    scene.master.comp.attack_ms = 1.0
+    let src = sine_stereo(48000, 8192, 440.0, 0.9)
+    let dry = mix_inputs(dry_scene(1), [src.clone()])?
+    let wet = mix_inputs(scene, [src])?
+    let dry_m = measure_buffer(dry.output.samples.view_of()[2048..])
+    let wet_m = measure_buffer(wet.output.samples.view_of()[2048..])
+    assert wet_m.peak_lin < dry_m.peak_lin * 0.7
+}
+
+test "wav pcm16 round trip stays close" {
+    let src = sine_stereo(48000, 256, 440.0, 0.3)
+    let bytes = encode_wav_i16(src)
+    let back = decode_wav(bytes.view_of())?
+    assert back.frames() == src.frames()
+    for i in 0..src.samples.len() {
+        assert near(back.samples[i], src.samples[i], 1.0e-4)
+    }
+}
+
+test "two strips sum louder than one" {
+    let src = sine_stereo(48000, 2048, 440.0, 0.1)
+    let one = mix_inputs(dry_scene(1), [src.clone()])?
+    let two = mix_inputs(dry_scene(2), [src.clone(), src])?
+    let one_m = measure_buffer(one.output.samples.view_of())
+    let two_m = measure_buffer(two.output.samples.view_of())
+    assert near(two_m.peak_lin, one_m.peak_lin * 2.0, 1.0e-6)
+    assert near(two_m.peak_dbfs, one_m.peak_dbfs + 6.0206, 0.05)
+}
+
+test "wav float round trip preserves samples" {
+    let src = sine_stereo(48000, 256, 440.0, 0.3)
+    let bytes = encode_wav_f32(src)?
+    let back = decode_wav(bytes.view_of())?
+    assert back.sample_rate == 48000
+    assert back.frames() == src.frames()
+    for i in 0..src.samples.len() {
+        assert near(back.samples[i], src.samples[i], 1.0e-6)
+    }
+}
+
+test "db conversion round trips" (seed: u64, mut random: std.Tape) {
+    let db = random.int_span(-60, 12).to_f64()
+    let lin = db_to_lin(db)
+    let back = lin_to_db(lin)
+    assert near(back, db, 1.0e-9)
+    assert lin > 0.0
+}
+
+test "trim gain scales peak for random legal trims" (seed: u64, mut random: std.Tape) {
+    let trim = random.int_span(-18, 6).to_f64()
+    let scene = dry_scene(1)
+    scene.strips[0].trim_db = trim
+    let src = sine_stereo(48000, 2048, 500.0, 0.1)
+    let dry = mix_inputs(dry_scene(1), [src.clone()])?
+    let wet = mix_inputs(scene, [src])?
+    let expect = measure_buffer(dry.output.samples.view_of()).peak_lin * db_to_lin(trim)
+    let got = measure_buffer(wet.output.samples.view_of()).peak_lin
+    assert near(got, expect, 1.0e-6)
+}

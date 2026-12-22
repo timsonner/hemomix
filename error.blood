@@ -1,0 +1,10 @@
+namespace hemomix
+
+@derive(Eq, Show)
+pub struct MixError {
+    pub detail: str
+}
+
+pub fn mix_error(detail: str) -> MixError {
+    MixError { detail: detail.clone() }
+}

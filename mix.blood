@@ -1,0 +1,126 @@
+namespace hemomix
+
+pub struct MixReport {
+    pub output: StereoBuf
+    pub strips: Vec<MeterReading>
+    pub strip_names: Vec<str>
+    pub master: MeterReading
+}
+
+pub struct MixEngine {
+    pub scene: Scene
+    strips: Vec<Strip> = []
+    master_fader: Ramp = Ramp {}
+    master_comp: Compressor = Compressor {}
+    limiter: Limiter = Limiter {}
+    meter: Meter = Meter {}
+    sample_rate: u32 = 48000
+}
+
+pub fn MixEngine.from_scene(scene: Scene, sample_rate: u32) -> MixEngine {
+    let sr = sanitize_sr(sample_rate)
+    let prepared = scene.clone()
+    prepared.sample_rate = sr
+    prepared.normalize()
+    let strips: Vec<Strip> = []
+    for cfg in prepared.strips {
+        let strip = Strip.from_config(cfg, sr)
+        strip.set_fader_db(cfg.fader_db)
+        strip.set_mute(cfg.mute)
+        strips.push(strip)
+    }
+    MixEngine {
+        scene: prepared.clone()
+        strips
+        master_fader: Ramp.at(db_to_lin(prepared.master.fader_db))
+        master_comp: Compressor.from_config(prepared.master.comp, sr)
+        limiter: Limiter.from_config(prepared.master.limiter_enabled, prepared.master.limiter_ceiling_db, prepared.master.limiter_lookahead_ms, sr)
+        meter: Meter.new()
+        sample_rate: sr
+    }
+}
+
+pub fn MixEngine.process_frame(mut engine: MixEngine, inputs: [(f64, f64)]) -> (f64, f64) {
+    let sum_l = 0.0
+    let sum_r = 0.0
+    for i in 0..engine.strips.len() {
+        let src: (f64, f64) = if i < inputs.len() { inputs[i] } else { (0.0, 0.0) }
+        let out = engine.strips[i].process_frame(src.0, src.1)
+        sum_l = sum_l + out.0
+        sum_r = sum_r + out.1
+    }
+    let g = engine.master_fader.tick()
+    let faded_l = sum_l * g
+    let faded_r = sum_r * g
+    let compressed = engine.master_comp.step(faded_l, faded_r)
+    let limited = engine.limiter.step(compressed.0, compressed.1)
+    engine.meter.push(limited.0, limited.1)
+    limited
+}
+
+pub fn mix_inputs(scene: Scene, inputs: Vec<StereoBuf>) -> MixReport fails { MixError } {
+    if inputs.len() == 0 {
+        fail mix_error("mix requires at least one stereo input")
+    }
+    let sr = inputs[0].sample_rate
+    let frames = inputs[0].frames()
+    for i in 0..inputs.len() {
+        if inputs[i].sample_rate != sr {
+            fail mix_error("all inputs must share the same sample rate")
+        }
+        if inputs[i].frames() > frames { frames = inputs[i].frames() }
+        if inputs[i].samples.len() % 2 != 0 {
+            fail mix_error("stereo buffer length must be even")
+        }
+    }
+    let prepared = scene.clone()
+    prepared.normalize()
+    while prepared.strips.len() < inputs.len() {
+        let name = "strip ${prepared.strips.len() + 1}"
+        prepared.strips.push(default_strip(name))
+    }
+    let engine = MixEngine.from_scene(prepared, sr)
+    let out_frames = frames + engine.limiter.latency()
+    let samples: Vec<f64> = Vec.with_capacity(out_frames * 2)
+    for fi in 0..frames {
+        let frame_in: Vec<(f64, f64)> = []
+        for s in 0..engine.strips.len() {
+            if s < inputs.len() && fi < inputs[s].frames() {
+                frame_in.push((inputs[s].samples[fi * 2], inputs[s].samples[fi * 2 + 1]))
+            } else {
+                frame_in.push((0.0, 0.0))
+            }
+        }
+        let mixed = engine.process_frame(frame_in.view_of())
+        samples.push(mixed.0)
+        samples.push(mixed.1)
+    }
+    let latency = engine.limiter.latency()
+    for _ in 0..latency {
+        let mixed = engine.process_frame([])
+        samples.push(mixed.0)
+        samples.push(mixed.1)
+    }
+    let strip_meters: Vec<MeterReading> = []
+    let strip_names: Vec<str> = []
+    for i in 0..engine.strips.len() {
+        strip_meters.push(engine.strips[i].reading())
+        strip_names.push(engine.strips[i].cfg.name.clone())
+    }
+    MixReport {
+        output: StereoBuf { sample_rate: sr, samples }
+        strips: strip_meters
+        strip_names
+        master: engine.meter.reading()
+    }
+}
+
+pub fn format_report(report: MixReport) -> str {
+    let text = ""
+    for i in 0..report.strips.len() {
+        let reading = report.strips[i]
+        text.push("strip ${report.strip_names[i]} peak_dbfs=${format_db(reading.peak_dbfs)} rms_dbfs=${format_db(reading.rms_dbfs)}\n")
+    }
+    text.push("master peak_dbfs=${format_db(report.master.peak_dbfs)} rms_dbfs=${format_db(report.master.rms_dbfs)}\n")
+    text
+}

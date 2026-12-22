@@ -1,0 +1,89 @@
+namespace hemomix
+
+pub struct Strip {
+    pub cfg: StripConfig
+    pub trim_lin: f64 = 1.0
+    pub pan_l: f64 = 1.0
+    pub pan_r: f64 = 1.0
+    hpf: StereoBiquad = StereoBiquad {}
+    eq_l: Vec<Biquad> = []
+    eq_r: Vec<Biquad> = []
+    comp: Compressor = Compressor {}
+    fader: Ramp = Ramp {}
+    mute: Ramp = Ramp {}
+    meter: Meter = Meter {}
+    ramp_samples: u64 = 480
+}
+
+pub fn Strip.from_config(cfg: StripConfig, sample_rate: u32) -> Strip {
+    let sr = sanitize_sr(sample_rate)
+    let ramp_samples = ms_to_samples(10.0, sr)
+    let (pan_l, pan_r) = balance_pan(cfg.pan)
+    let eq_l: Vec<Biquad> = []
+    let eq_r: Vec<Biquad> = []
+    for band in cfg.eq {
+        let filt = if band.enabled {
+            Biquad.peaking(band.freq_hz, band.q, band.gain_db, sr)
+        } else {
+            Biquad.identity()
+        }
+        eq_l.push(filt)
+        eq_r.push(filt)
+    }
+    Strip {
+        cfg: cfg.clone()
+        trim_lin: db_to_lin(cfg.trim_db)
+        pan_l
+        pan_r
+        hpf: StereoBiquad.highpass(cfg.hpf_hz, 0.7071067811865476, sr)
+        eq_l
+        eq_r
+        comp: Compressor.from_config(cfg.comp, sr)
+        fader: Ramp.at(db_to_lin(cfg.fader_db))
+        mute: Ramp.at(if cfg.mute { 0.0 } else { 1.0 })
+        meter: Meter.new()
+        ramp_samples: if ramp_samples == 0 { 1 } else { ramp_samples }
+    }
+}
+
+pub fn Strip.set_fader_db(mut strip: Strip, fader_db: f64) {
+    strip.cfg.fader_db = fader_db
+    strip.fader.set_target(db_to_lin(fader_db), strip.ramp_samples)
+}
+
+pub fn Strip.set_mute(mut strip: Strip, mute: bool) {
+    strip.cfg.mute = mute
+    strip.mute.set_target(if mute { 0.0 } else { 1.0 }, strip.ramp_samples)
+}
+
+pub fn Strip.process_frame(mut strip: Strip, in_l: f64, in_r: f64) -> (f64, f64) {
+    let l = finite_or_zero(in_l) * strip.trim_lin
+    let r = finite_or_zero(in_r) * strip.trim_lin
+    if strip.cfg.hpf_enabled {
+        let hp = strip.hpf.step(l, r)
+        l = hp.0
+        r = hp.1
+    }
+    if strip.cfg.eq_enabled {
+        for i in 0..strip.eq_l.len() {
+            l = strip.eq_l[i].step(l)
+            r = strip.eq_r[i].step(r)
+        }
+    }
+    let compressed = strip.comp.step(l, r)
+    l = compressed.0
+    r = compressed.1
+    let g = strip.fader.tick() * strip.mute.tick()
+    l = l * g * strip.pan_l
+    r = r * g * strip.pan_r
+    strip.meter.push(l, r)
+    (l, r)
+}
+
+pub fn Strip.reading(strip: Strip) -> MeterReading {
+    strip.meter.reading()
+}
+
+pub fn Strip.gain_reduction_db(strip: Strip) -> f64 {
+    strip.comp.gain_reduction_db
+}

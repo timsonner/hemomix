@@ -1,0 +1,128 @@
+namespace hemomix
+
+@derive(std.Json, Eq, Copy)
+pub struct EqBand {
+    pub enabled: bool = true
+    pub freq_hz: f64 = 1000.0
+    pub q: f64 = 1.0
+    pub gain_db: f64 = 0.0
+}
+
+@derive(std.Json, Eq, Copy)
+pub struct CompConfig {
+    pub enabled: bool = false
+    pub threshold_db: f64 = -18.0
+    pub ratio: f64 = 4.0
+    pub attack_ms: f64 = 10.0
+    pub release_ms: f64 = 100.0
+    pub makeup_db: f64 = 0.0
+}
+
+@derive(std.Json, Eq)
+pub struct StripConfig {
+    pub name: str = "strip"
+    pub source: str = ""
+    pub trim_db: f64 = 0.0
+    pub fader_db: f64 = 0.0
+    pub pan: f64 = 0.0
+    pub mute: bool = false
+    pub hpf_enabled: bool = false
+    pub hpf_hz: f64 = 80.0
+    pub eq_enabled: bool = false
+    pub eq: Vec<EqBand> = []
+    pub comp: CompConfig = CompConfig {}
+}
+
+@derive(std.Json, Eq)
+pub struct MasterConfig {
+    pub fader_db: f64 = 0.0
+    pub comp: CompConfig = CompConfig {}
+    pub limiter_enabled: bool = true
+    pub limiter_ceiling_db: f64 = -1.0
+    pub limiter_lookahead_ms: f64 = 5.0
+}
+
+@derive(std.Json, Eq)
+pub struct Scene {
+    pub name: str = "default"
+    pub sample_rate: u32 = 48000
+    pub strips: Vec<StripConfig> = []
+    pub master: MasterConfig = MasterConfig {}
+}
+
+pub fn default_eq() -> Vec<EqBand> {
+    let bands: Vec<EqBand> = []
+    for i in 0..EQ_BAND_COUNT {
+        bands.push(EqBand { freq_hz: default_eq_freq(i) })
+    }
+    bands
+}
+
+pub fn default_strip(name: str) -> StripConfig {
+    StripConfig { name: name.clone(), eq: default_eq() }
+}
+
+pub fn default_scene() -> Scene {
+    Scene {
+        name: "default"
+        sample_rate: DEFAULT_SR
+        strips: [default_strip("voice"), default_strip("desktop")]
+        master: MasterConfig {}
+    }
+}
+
+pub fn Scene.normalize(mut scene: Scene) {
+    scene.sample_rate = sanitize_sr(scene.sample_rate)
+    if scene.strips.len() == 0 {
+        scene.strips.push(default_strip("voice"))
+        scene.strips.push(default_strip("desktop"))
+    }
+    for strip in mut scene.strips {
+        if strip.name.is_empty() {
+            strip.name = "strip"
+        }
+        strip.pan = clamp_f64(strip.pan, -1.0, 1.0)
+        strip.hpf_hz = nyquist_limit(strip.hpf_hz, scene.sample_rate)
+        if strip.eq.len() == 0 {
+            strip.eq = default_eq()
+        }
+        if strip.eq.len() > EQ_BAND_COUNT {
+            strip.eq.truncate(EQ_BAND_COUNT)
+        }
+        if strip.comp.ratio < 1.0 {
+            strip.comp.ratio = 1.0
+        }
+    }
+    if scene.master.comp.ratio < 1.0 {
+        scene.master.comp.ratio = 1.0
+    }
+    scene.master.limiter_ceiling_db = clamp_f64(scene.master.limiter_ceiling_db, -24.0, 0.0)
+    scene.master.limiter_lookahead_ms = clamp_f64(scene.master.limiter_lookahead_ms, 0.0, 20.0)
+}
+
+pub fn scene_to_json(scene: Scene) -> str {
+    std.json.encode_pretty(scene)
+}
+
+pub fn scene_from_json(text: str) -> Scene fails { MixError } {
+    let scene = try { std.json.decode<Scene>(text)? } catch {
+        std.json.Bad { .. } => fail mix_error("invalid Hemomix scene JSON")
+    }
+    scene.normalize()
+    scene
+}
+
+pub fn load_scene(path: str) -> Scene needs { std.sys.Fs } fails { MixError } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail mix_error("failed to read scene '$path'")
+        std.Malformed { .. } => fail mix_error("scene '$path' is not valid UTF-8")
+    }
+    scene_from_json(text)?
+}
+
+pub fn save_scene(path: str, scene: Scene) needs { std.sys.Fs } fails { MixError } {
+    let text = scene_to_json(scene)
+    try { std.sys.write_text(path, text)? } catch {
+        std.sys.IoError { .. } => fail mix_error("failed to write scene '$path'")
+    }
+}

@@ -1,0 +1,56 @@
+namespace hemomix
+
+test "default scene json round trip" {
+    let scene = default_scene()
+    let text = scene_to_json(scene)
+    let back = scene_from_json(text)?
+    assert back.name == scene.name
+    assert back.strips.len() == 2
+    assert back.strips[0].name == "voice"
+    assert back.strips[1].name == "desktop"
+    assert back.master.limiter_enabled
+    assert back.master.limiter_ceiling_db == -1.0
+    assert back.strips[0].eq.len() == 10
+}
+
+test "missing json fields keep mixer defaults" {
+    let scene = scene_from_json("{\"name\":\"live\"}")?
+    assert scene.name == "live"
+    assert scene.sample_rate == 48000
+    assert scene.strips.len() == 2
+    assert scene.strips[0].trim_db == 0.0
+    assert scene.strips[0].mute == false
+    assert scene.master.limiter_ceiling_db == -1.0
+}
+
+test "scene save and load through memfs" {
+    provide { std.sys.MemFs } {
+        let scene = default_scene()
+        scene.strips[0].fader_db = -3.0
+        scene.strips[0].hpf_enabled = true
+        scene.master.limiter_ceiling_db = -2.0
+        save_scene("live.json", scene)?
+        let loaded = load_scene("live.json")?
+        assert loaded.strips[0].fader_db == -3.0
+        assert loaded.strips[0].hpf_enabled
+        assert loaded.master.limiter_ceiling_db == -2.0
+        assert loaded == scene
+    }
+}
+
+test "cli mix and init-scene parse" {
+    let mix = cli.parse<Cmd>(["mix", "-s", "a.json", "-o", "out.wav", "one.wav", "two.wav"])?
+    match mix {
+        .Mix { scene, out, inputs } => {
+            assert scene == "a.json"
+            assert out == "out.wav"
+            assert inputs.len() == 2
+        }
+        .InitScene { .. } => assert false
+    }
+    let init = cli.parse<Cmd>(["init-scene", "-o", "custom.json"])?
+    match init {
+        .InitScene { out } => assert out == "custom.json"
+        .Mix { .. } => assert false
+    }
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "hemomix"
+    version: "0.1.0"
+    entry: "hemomix.main"
+    caps: [.Fs, .Stdio, .Env]
+}
