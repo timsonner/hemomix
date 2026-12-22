@@ -2,5 +2,9 @@ Package {
     name: "hemomix"
     version: "0.1.0"
     entry: "hemomix.main"
-    caps: [.Fs, .Stdio, .Env]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+    ]
 }

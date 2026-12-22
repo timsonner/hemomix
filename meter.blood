@@ -19,6 +19,12 @@ pub fn Meter.new() -> Meter {
     Meter {}
 }
 
+pub fn Meter.clear(mut m: Meter) {
+    m.peak = 0.0
+    m.sum_sq = 0.0
+    m.count = 0
+}
+
 pub fn Meter.push(mut m: Meter, l: f64, r: f64) {
     let al = l.abs()
     let ar = r.abs()

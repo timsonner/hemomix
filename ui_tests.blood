@@ -1,0 +1,73 @@
+namespace hemomix
+
+test "demo scene has four named strips and mix mic master" {
+    let scene = demo_scene()
+    assert scene.name == "Broadcast"
+    assert scene.strips.len() == 4
+    assert scene.strips[0].name == "Mic"
+    assert scene.strips[1].name == "Music"
+    assert scene.strips[2].name == "Browser"
+    assert scene.strips[3].name == "Discord"
+    assert scene.strips[0].hpf_enabled
+    assert scene.strips[0].comp.enabled
+    assert scene.master.limiter_enabled
+    assert scene.master.limiter_ceiling_db == -1.0
+}
+
+test "fader fraction maps ends and unity" {
+    assert fader_frac(FADER_MIN_DB) == 0.0
+    assert fader_frac(FADER_MAX_DB) == 1.0
+    let mid = fader_db_from_frac(fader_frac(0.0))
+    assert (mid - 0.0).abs() < 0.001
+    assert fader_db_from_ratio_y(0.0) == FADER_MAX_DB
+    assert fader_db_from_ratio_y(1.0) == FADER_MIN_DB
+}
+
+test "meter fraction floors silence and clips hot peaks" {
+    assert meter_frac(std.f64.NEG_INFINITY) == 0.0
+    assert meter_frac(-60.0) == 0.0
+    assert meter_frac(0.0) == 1.0
+    assert meter_frac(3.0) == 1.0
+    let half = meter_frac(-30.0)
+    assert half > 0.49 && half < 0.51
+}
+
+test "fill height stays inside the track" {
+    assert fill_height(200.0, 0.0) == 0.0
+    assert fill_height(200.0, 1.0) == 200.0
+    assert fill_height(200.0, 0.25) == 50.0
+    assert fill_height(-10.0, 1.0) == 0.0
+}
+
+test "ui db and pan labels stay compact" {
+    assert format_db_ui(std.f64.NEG_INFINITY) == "-inf"
+    assert format_db_ui(-1.0) == "-1.0"
+    assert format_db_ui(2.5) == "2.5"
+    assert format_pan_ui(0.0) == "C"
+    assert format_pan_ui(-0.2).starts_with("L")
+    assert format_pan_ui(0.3).starts_with("R")
+}
+
+test "mixer ui mute and fader write through to the scene" {
+    let ui = MixerUi.demo()
+    ui.apply(Msg.ToggleMute { ix: 1 })
+    assert ui.engine.scene.strips[1].mute
+    ui.apply(Msg.StripFader { ix: 0, db: -9.0 })
+    assert ui.engine.scene.strips[0].fader_db == -9.0
+    ui.apply(Msg.MasterFader { db: -3.0 })
+    assert ui.engine.scene.master.fader_db == -3.0
+    ui.apply(Msg.ToggleHpf { ix: 1 })
+    assert ui.engine.scene.strips[1].hpf_enabled
+    ui.apply(Msg.Reload)
+    assert ui.engine.scene.strips[1].mute == false
+    assert ui.engine.scene.name == "Broadcast"
+}
+
+test "demo meters leave silence after priming" {
+    let ui = MixerUi.demo()
+    let mic = ui.engine.strip_reading(0)
+    let master = ui.engine.master_reading()
+    assert mic.peak_lin > 0.01
+    assert master.peak_lin > 0.01
+    assert mic.peak_dbfs > -40.0
+}
