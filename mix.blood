@@ -40,6 +40,83 @@ pub fn MixEngine.from_scene(scene: Scene, sample_rate: u32) -> MixEngine {
     }
 }
 
+pub fn MixEngine.strip_count(engine: MixEngine) -> u64 {
+    engine.strips.len()
+}
+
+pub fn MixEngine.strip_reading(engine: MixEngine, ix: u64) -> MeterReading {
+    if ix >= engine.strips.len() { MeterReading {} } else { engine.strips[ix].reading() }
+}
+
+pub fn MixEngine.master_reading(engine: MixEngine) -> MeterReading {
+    engine.meter.reading()
+}
+
+pub fn MixEngine.clear_meters(mut engine: MixEngine) {
+    for strip in mut engine.strips {
+        strip.clear_meter()
+    }
+    engine.meter.clear()
+}
+
+pub fn MixEngine.set_strip_fader_db(mut engine: MixEngine, ix: u64, fader_db: f64) {
+    if ix >= engine.strips.len() { return }
+    engine.scene.strips[ix].fader_db = fader_db
+    engine.strips[ix].set_fader_db(fader_db)
+}
+
+pub fn MixEngine.set_strip_mute(mut engine: MixEngine, ix: u64, mute: bool) {
+    if ix >= engine.strips.len() { return }
+    engine.scene.strips[ix].mute = mute
+    engine.strips[ix].set_mute(mute)
+}
+
+pub fn MixEngine.set_strip_trim_db(mut engine: MixEngine, ix: u64, trim_db: f64) {
+    if ix >= engine.strips.len() { return }
+    engine.scene.strips[ix].trim_db = trim_db
+    engine.strips[ix].set_trim_db(trim_db)
+}
+
+pub fn MixEngine.set_strip_pan(mut engine: MixEngine, ix: u64, pan: f64) {
+    if ix >= engine.strips.len() { return }
+    let clamped = clamp_f64(pan, -1.0, 1.0)
+    engine.scene.strips[ix].pan = clamped
+    engine.strips[ix].set_pan(clamped)
+}
+
+pub fn MixEngine.set_strip_hpf(mut engine: MixEngine, ix: u64, enabled: bool) {
+    if ix >= engine.strips.len() { return }
+    engine.scene.strips[ix].hpf_enabled = enabled
+    engine.strips[ix].set_hpf_enabled(enabled)
+}
+
+pub fn MixEngine.set_strip_eq(mut engine: MixEngine, ix: u64, enabled: bool) {
+    if ix >= engine.strips.len() { return }
+    engine.scene.strips[ix].eq_enabled = enabled
+    engine.strips[ix].set_eq_enabled(enabled)
+}
+
+pub fn MixEngine.set_strip_comp(mut engine: MixEngine, ix: u64, enabled: bool) {
+    if ix >= engine.strips.len() { return }
+    engine.scene.strips[ix].comp.enabled = enabled
+    engine.strips[ix].set_comp_enabled(enabled, engine.sample_rate)
+}
+
+pub fn MixEngine.set_master_fader_db(mut engine: MixEngine, fader_db: f64) {
+    engine.scene.master.fader_db = fader_db
+    engine.master_fader.set_target(db_to_lin(fader_db), 480)
+}
+
+pub fn MixEngine.set_master_comp(mut engine: MixEngine, enabled: bool) {
+    engine.scene.master.comp.enabled = enabled
+    engine.master_comp = Compressor.from_config(engine.scene.master.comp, engine.sample_rate)
+}
+
+pub fn MixEngine.set_limiter_enabled(mut engine: MixEngine, enabled: bool) {
+    engine.scene.master.limiter_enabled = enabled
+    engine.limiter = Limiter.from_config(enabled, engine.scene.master.limiter_ceiling_db, engine.scene.master.limiter_lookahead_ms, engine.sample_rate)
+}
+
 pub fn MixEngine.process_frame(mut engine: MixEngine, inputs: [(f64, f64)]) -> (f64, f64) {
     let sum_l = 0.0
     let sum_r = 0.0

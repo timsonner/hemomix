@@ -84,6 +84,35 @@ pub fn Strip.reading(strip: Strip) -> MeterReading {
     strip.meter.reading()
 }
 
+pub fn Strip.clear_meter(mut strip: Strip) {
+    strip.meter.clear()
+}
+
+pub fn Strip.set_trim_db(mut strip: Strip, trim_db: f64) {
+    strip.cfg.trim_db = trim_db
+    strip.trim_lin = db_to_lin(trim_db)
+}
+
+pub fn Strip.set_pan(mut strip: Strip, pan: f64) {
+    strip.cfg.pan = clamp_f64(pan, -1.0, 1.0)
+    let gains = balance_pan(strip.cfg.pan)
+    strip.pan_l = gains.0
+    strip.pan_r = gains.1
+}
+
+pub fn Strip.set_hpf_enabled(mut strip: Strip, enabled: bool) {
+    strip.cfg.hpf_enabled = enabled
+}
+
+pub fn Strip.set_eq_enabled(mut strip: Strip, enabled: bool) {
+    strip.cfg.eq_enabled = enabled
+}
+
+pub fn Strip.set_comp_enabled(mut strip: Strip, enabled: bool, sample_rate: u32) {
+    strip.cfg.comp.enabled = enabled
+    strip.comp = Compressor.from_config(strip.cfg.comp, sample_rate)
+}
+
 pub fn Strip.gain_reduction_db(strip: Strip) -> f64 {
     strip.comp.gain_reduction_db
 }

@@ -71,11 +71,21 @@ priv fn run_cmd(cmd: Cmd) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
+priv fn wants_ui(args: [str]) -> bool {
+    args.len() > 0 && args[0] == "ui"
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
-    try {
-        let cmd = cli.parse<Cmd>(std.os.args())?
-        run_cmd(cmd)
-    } catch {
-        u => cli.report(u),
+    provide { ui.WindowHost } {
+        let args = std.os.args()
+        if wants_ui(args) {
+            return run_ui()
+        }
+        try {
+            let cmd = cli.parse<Cmd>(args)?
+            run_cmd(cmd)
+        } catch {
+            u => cli.report(u),
+        }
     }
 }

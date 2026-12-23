@@ -1,0 +1,136 @@
+namespace hemomix
+
+pub const UI_WIN_W: f32 = 1440.0
+pub const UI_WIN_H: f32 = 900.0
+pub const FADER_MIN_DB: f64 = -60.0
+pub const FADER_MAX_DB: f64 = 12.0
+pub const METER_FLOOR_DB: f64 = -60.0
+pub const METER_CEIL_DB: f64 = 0.0
+pub const TRIM_STEP_DB: f64 = 0.5
+pub const PAN_STEP: f64 = 0.1
+pub const FADER_TRACK_H: f32 = 268.0
+pub const METER_TRACK_H: f32 = 268.0
+
+pub fn demo_eq() -> Vec<EqBand> {
+    let bands = default_eq()
+    bands[2].gain_db = 1.5
+    bands[5].gain_db = -1.0
+    bands[7].gain_db = 2.0
+    bands
+}
+
+priv fn demo_strip(name: str, trim_db: f64, fader_db: f64, pan: f64, mute: bool, hpf: bool, eq: bool, comp: bool) -> StripConfig {
+    let cfg = default_strip(name)
+    cfg.trim_db = trim_db
+    cfg.fader_db = fader_db
+    cfg.pan = pan
+    cfg.mute = mute
+    cfg.hpf_enabled = hpf
+    cfg.hpf_hz = 80.0
+    cfg.eq_enabled = eq
+    cfg.eq = demo_eq()
+    cfg.comp.enabled = comp
+    cfg.comp.threshold_db = -18.0
+    cfg.comp.ratio = 3.5
+    cfg
+}
+
+pub fn demo_scene() -> Scene {
+    let strips: Vec<StripConfig> = []
+    strips.push(demo_strip("Mic", 2.0, -1.5, 0.0, false, true, true, true))
+    strips.push(demo_strip("Music", 0.0, -8.0, -0.15, false, false, true, false))
+    strips.push(demo_strip("Browser", -1.0, -14.0, 0.2, false, false, false, false))
+    strips.push(demo_strip("Discord", 1.0, -6.5, 0.0, false, true, false, true))
+    let master = MasterConfig {}
+    master.fader_db = -0.5
+    master.comp.enabled = true
+    master.comp.threshold_db = -12.0
+    master.comp.ratio = 2.5
+    master.limiter_enabled = true
+    master.limiter_ceiling_db = -1.0
+    Scene {
+        name: "Broadcast"
+        sample_rate: DEFAULT_SR
+        strips
+        master
+    }
+}
+
+pub fn demo_strip_freq(ix: u64) -> f64 {
+    match ix {
+        0 => 180.0,
+        1 => 440.0,
+        2 => 880.0,
+        _ => 320.0,
+    }
+}
+
+pub fn demo_strip_amp(ix: u64) -> f64 {
+    match ix {
+        0 => 0.42,
+        1 => 0.28,
+        2 => 0.12,
+        _ => 0.22,
+    }
+}
+
+pub fn clamp_fader_db(db: f64) -> f64 {
+    clamp_f64(db, FADER_MIN_DB, FADER_MAX_DB)
+}
+
+pub fn fader_frac(db: f64) -> f32 {
+    let clamped = clamp_fader_db(db)
+    ((clamped - FADER_MIN_DB) / (FADER_MAX_DB - FADER_MIN_DB)).to_f32()
+}
+
+pub fn fader_db_from_frac(frac: f32) -> f64 {
+    let t = if !std.f32.is_finite(frac) { 0.0 } else { std.f32.clamp(frac, 0.0, 1.0) }
+    clamp_fader_db(FADER_MIN_DB + t.to_f64() * (FADER_MAX_DB - FADER_MIN_DB))
+}
+
+pub fn fader_db_from_ratio_y(ratio_y: f32) -> f64 {
+    let t = if !std.f32.is_finite(ratio_y) { 1.0 } else { std.f32.clamp(ratio_y, 0.0, 1.0) }
+    fader_db_from_frac(1.0 - t)
+}
+
+pub fn meter_frac(db: f64) -> f32 {
+    if !std.f64.is_finite(db) || db <= METER_FLOOR_DB { 0.0 }
+    else if db >= METER_CEIL_DB { 1.0 }
+    else { ((db - METER_FLOOR_DB) / (METER_CEIL_DB - METER_FLOOR_DB)).to_f32() }
+}
+
+pub fn fill_height(track_h: f32, frac: f32) -> f32 {
+    let h = if !std.f32.is_finite(track_h) || track_h < 0.0 { 0.0 } else { track_h }
+    let t = if !std.f32.is_finite(frac) { 0.0 } else { std.f32.clamp(frac, 0.0, 1.0) }
+    h * t
+}
+
+pub fn format_db_ui(x: f64) -> str {
+    if !std.f64.is_finite(x) { return "-inf" }
+    let neg = x < 0.0
+    let ax = if neg { 0.0 - x } else { x }
+    let tenths = (ax * 10.0 + 0.5).to_u64()
+    let whole = tenths / 10
+    let frac = tenths % 10
+    if neg { "-${whole}.${frac}" } else { "${whole}.${frac}" }
+}
+
+pub fn format_pan_ui(pan: f64) -> str {
+    let p = clamp_f64(pan, -1.0, 1.0)
+    if p.abs() < 0.05 { "C" }
+    else if p < 0.0 { "L${format_db_ui(0.0 - p)}" }
+    else { "R${format_db_ui(p)}" }
+}
+
+pub fn format_hz_ui(hz: f64) -> str {
+    let n = if hz < 0.0 { 0 } else { (hz + 0.5).to_u64() }
+    "${n} Hz"
+}
+
+pub fn badge_label(on: bool, name: str) -> str {
+    if on { name.clone() } else { "${name} off" }
+}
+
+pub fn strip_key(ix: u64, leaf: str) -> str {
+    "s${ix}-${leaf}"
+}

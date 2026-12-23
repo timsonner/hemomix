@@ -1,0 +1,126 @@
+namespace hemomix
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Reload
+    Tick
+    ToggleMute { ix: u64 }
+    ToggleHpf { ix: u64 }
+    ToggleEq { ix: u64 }
+    ToggleComp { ix: u64 }
+    TrimDown { ix: u64 }
+    TrimUp { ix: u64 }
+    PanLeft { ix: u64 }
+    PanRight { ix: u64 }
+    StripFader { ix: u64, db: f64 }
+    MasterFader { db: f64 }
+    ToggleMasterComp
+    ToggleLimiter
+}
+
+pub struct MixerUi {
+    pub engine: MixEngine
+    pub frames: u64 = 0
+    pub status: str = "Demo tones"
+}
+
+pub fn MixerUi.demo() -> MixerUi {
+    let scene = demo_scene()
+    let ui = MixerUi { engine: MixEngine.from_scene(scene, scene.sample_rate) }
+    ui.prime_meters()
+    ui
+}
+
+pub fn MixerUi.prime_meters(mut ui: MixerUi) {
+    ui.engine.clear_meters()
+    ui.pump_demo(2048)
+}
+
+pub fn MixerUi.pump_demo(mut ui: MixerUi, frames: u64) {
+    let sr = ui.engine.scene.sample_rate
+    let w0 = std.f64.TAU * demo_strip_freq(0) / sr.to_f64()
+    let w1 = std.f64.TAU * demo_strip_freq(1) / sr.to_f64()
+    let w2 = std.f64.TAU * demo_strip_freq(2) / sr.to_f64()
+    let w3 = std.f64.TAU * demo_strip_freq(3) / sr.to_f64()
+    for i in 0..frames {
+        let t = (ui.frames + i).to_f64()
+        let inputs: Vec<(f64, f64)> = []
+        let n = ui.engine.strip_count()
+        for s in 0..n {
+            let phase = match s {
+                0 => w0 * t,
+                1 => w1 * t,
+                2 => w2 * t,
+                _ => w3 * t,
+            }
+            let amp = demo_strip_amp(s)
+            let wobble = 0.82 + 0.18 * std.f64.sin(t * 0.013 + s.to_f64())
+            let sample = amp * wobble * std.f64.sin(phase)
+            inputs.push((sample, sample))
+        }
+        let _ = ui.engine.process_frame(inputs.view_of())
+    }
+    ui.frames = ui.frames + frames
+}
+
+pub fn MixerUi.reload(mut ui: MixerUi) {
+    let scene = demo_scene()
+    ui.engine = MixEngine.from_scene(scene, scene.sample_rate)
+    ui.frames = 0
+    ui.status = "Demo tones"
+    ui.prime_meters()
+}
+
+pub fn MixerUi.apply(mut ui: MixerUi, move msg: Msg) {
+    match msg {
+        .Reload => ui.reload(),
+        .Tick => {
+            ui.engine.clear_meters()
+            ui.pump_demo(512)
+        },
+        .ToggleMute { ix } => {
+            if ix < ui.engine.scene.strips.len() {
+                ui.engine.set_strip_mute(ix, !ui.engine.scene.strips[ix].mute)
+            }
+        },
+        .ToggleHpf { ix } => {
+            if ix < ui.engine.scene.strips.len() {
+                ui.engine.set_strip_hpf(ix, !ui.engine.scene.strips[ix].hpf_enabled)
+            }
+        },
+        .ToggleEq { ix } => {
+            if ix < ui.engine.scene.strips.len() {
+                ui.engine.set_strip_eq(ix, !ui.engine.scene.strips[ix].eq_enabled)
+            }
+        },
+        .ToggleComp { ix } => {
+            if ix < ui.engine.scene.strips.len() {
+                ui.engine.set_strip_comp(ix, !ui.engine.scene.strips[ix].comp.enabled)
+            }
+        },
+        .TrimDown { ix } => {
+            if ix < ui.engine.scene.strips.len() {
+                ui.engine.set_strip_trim_db(ix, ui.engine.scene.strips[ix].trim_db - TRIM_STEP_DB)
+            }
+        },
+        .TrimUp { ix } => {
+            if ix < ui.engine.scene.strips.len() {
+                ui.engine.set_strip_trim_db(ix, ui.engine.scene.strips[ix].trim_db + TRIM_STEP_DB)
+            }
+        },
+        .PanLeft { ix } => {
+            if ix < ui.engine.scene.strips.len() {
+                ui.engine.set_strip_pan(ix, ui.engine.scene.strips[ix].pan - PAN_STEP)
+            }
+        },
+        .PanRight { ix } => {
+            if ix < ui.engine.scene.strips.len() {
+                ui.engine.set_strip_pan(ix, ui.engine.scene.strips[ix].pan + PAN_STEP)
+            }
+        },
+        .StripFader { ix, db } => ui.engine.set_strip_fader_db(ix, clamp_fader_db(db)),
+        .MasterFader { db } => ui.engine.set_master_fader_db(clamp_fader_db(db)),
+        .ToggleMasterComp => ui.engine.set_master_comp(!ui.engine.scene.master.comp.enabled),
+        .ToggleLimiter => ui.engine.set_limiter_enabled(!ui.engine.scene.master.limiter_enabled),
+    }
+}
