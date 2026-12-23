@@ -27,5 +27,11 @@ jobs:
       - name: blood test
         run: blood test
 
+      - name: kaizen-check strict
+        run: sh tools/kaizen-check --strict
+
+      - name: kaizen-check unit tests
+        run: sh tools/kaizen-check-test.sh
+
       - name: blood build release
         run: blood build hemomix.main --release
