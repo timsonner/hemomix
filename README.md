@@ -27,6 +27,12 @@ blood --version
 clang --version
 ```
 
+Windows x86_64 also needs LLVM (`clang`, `lld-link`) and Visual Studio Build Tools with an MSVC x64 toolset and a Windows SDK. A native Windows feasibility run of this tree is recorded in `docs/WINDOWS_FEASIBILITY.md`. Blood 0.0.19 currently publishes Linux and macOS archives only, so a Windows machine still needs a Windows Blood compiler from a source bootstrap or a verified Windows CI archive.
+
+![Hemomix mixer window on Windows](docs/screenshots/hemomix-windows.png)
+
+Windows mixer window captured from `hemomix.exe ui` on Windows Server 2022.
+
 The Blood `pkg/ui`, `pkg/ui/app`, and `pkg/abi` sources used by the mixer live in `vendor/` as workspace members. Blood 0.0.19 compiles fetched `.Blood` packages with `-fno-gnu-inline-asm`, and the Linux UI host emits ELF dependency records with GNU inline assembly, so Hemomix vendors those packages locally.
 
 ## Build and test
