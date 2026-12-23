@@ -25,7 +25,7 @@ Master bus:
 5. True-peak lookahead limiter, on by default, -1 dBTP, 5 ms lookahead.
 6. Master meter.
 
-Noise reduction uses a 48 kHz RNNoise frame. Delay is 960 samples at 48 kHz, or the ceiling of that ratio at other rates. While any strip has noise reduction active, every strip is delayed by the same amount and the change uses a 15 ms equal-power crossfade. Disabled noise reduction adds no delay.
+Noise reduction uses a 48 kHz RNNoise frame. Delay is 960 samples at 48 kHz, or the ceiling of that ratio at other rates, clamped to `NR_ALIGN_CAP` (7680 samples). Sample rates are sanitized to 1..768000 Hz. While any strip has noise reduction active, every strip is delayed by the same amount and the change uses a 15 ms equal-power crossfade. Disabled noise reduction adds no delay. Delay-line indexing is skipped when the delay is 0 or the align index is outside the buffer.
 
 The default scene leaves EQ, noise reduction, ducking, and both compressors off, with knee 0 and the limiter on. That path stays bit-identical to the Slice 2 mixer for the same inputs.
 
@@ -45,9 +45,21 @@ The plain `hemomix.out` node does not set `node.virtual`. Apps that list only `m
 
 `hemomix nodes` prints the contract for a scene so the property list can be checked without PipeWire.
 
+## Slice 2 publish state machine
+
+Slice 2 owns the pure contract, fan-out, scene flag, CLI, and UI toggle. It does not open a PipeWire connection.
+
+`publish_startup(compatibility_mode)` lists the nodes to create at start.
+`publish_transition(from, to)` computes the delta when `compatibility_mode` changes:
+- toggle off removes `hemomix.out` and leaves `hemomix.mix-mic` in place
+- toggle on creates `hemomix.out` again
+`publish_teardown(compatibility_mode)` removes every published node on shutdown: Mix Mic always, and `hemomix.out` when compatibility mode is on.
+
+`MixEngine.set_compatibility_mode` applies the scene flag and returns that transition delta. UI shutdown computes `publish_teardown`.
+
 ## Slice 3 backend
 
-Live PipeWire node creation is not in this tree. The Slice 3 backend will create nodes from `published_nodes` and feed both nodes from the same mix buffer.
+Live PipeWire node creation is not in this tree. The Slice 3 backend will apply `publish_startup`, `publish_transition`, and `publish_teardown`, create nodes from `published_nodes`, and feed both nodes from the same mix buffer.
 
 A plain `Audio/Source` backed by `support.null-audio-sink` gets no input ports, so the backend must use a source stream or a filter node with output ports for `hemomix.out`.
 

@@ -13,7 +13,8 @@ pub fn nr_delay_samples(rate: u32) -> u64 {
     let num = NR_DELAY_AT_48K * sr.to_u64()
     let den = NR_RATE.to_u64()
     let samples = (num + den - 1) / den
-    if samples == 0 { 1 } else { samples }
+    let delay = if samples == 0 { 1 } else { samples }
+    if delay > NR_ALIGN_CAP { NR_ALIGN_CAP } else { delay }
 }
 
 priv fn nr_lib_delay_samples(rate: u32) -> u64 {
@@ -190,7 +191,8 @@ pub fn NrChannelPair.push(mut pair: NrChannelPair, left: f64, right: f64, mix: f
 pub fn NrRuntime.from_scene(scene: Scene, sample_rate: u32) -> NrRuntime {
     let sr = sanitize_sr(sample_rate)
     let n = scene.strips.len()
-    let delay = nr_delay_samples(sr)
+    let raw_delay = nr_delay_samples(sr)
+    let delay = if raw_delay > NR_ALIGN_CAP { NR_ALIGN_CAP } else { raw_delay }
     let fade = nr_fade_samples(sr)
     let cap = NR_ALIGN_CAP
     let runtime = NrRuntime {
@@ -252,9 +254,18 @@ pub fn NrRuntime.begin_frame(mut rt: NrRuntime) {
     }
 }
 
+priv fn NrRuntime.align_index_ok(rt: NrRuntime) -> bool {
+    rt.delay > 0 && rt.cap > 0 && rt.align_idx < rt.delay && rt.align_idx < rt.cap && rt.align_idx < rt.det.len()
+}
+
 pub fn NrRuntime.end_frame(mut rt: NrRuntime) {
+    if rt.delay == 0 || rt.cap == 0 {
+        rt.align_idx = 0
+        return
+    }
     let next = rt.align_idx + 1
-    rt.align_idx = if next >= rt.delay { 0 } else { next }
+    let wrap = if rt.delay < rt.cap { rt.delay } else { rt.cap }
+    rt.align_idx = if next >= wrap { 0 } else { next }
 }
 
 priv fn equal_power(gain: f64) -> (f64, f64) {
@@ -264,7 +275,7 @@ priv fn equal_power(gain: f64) -> (f64, f64) {
 }
 
 pub fn NrRuntime.align_level(mut rt: NrRuntime, level: f64) -> f64 {
-    if rt.delay == 0 || rt.det.len() == 0 { return level }
+    if !rt.align_index_ok() { return level }
     let index = rt.align_idx
     let old = rt.det[index]
     rt.det[index] = level
@@ -281,8 +292,14 @@ pub fn NrRuntime.tick(mut rt: NrRuntime, slot: u64, left: f64, right: f64) -> (f
     if slot >= rt.slots {
         return (left, right)
     }
+    if !rt.align_index_ok() {
+        return (left, right)
+    }
     let index = rt.align_idx
     let left_at = slot * rt.cap + index
+    if left_at >= rt.lines_l.len() || slot * rt.cap + index >= rt.lines_r.len() {
+        return (left, right)
+    }
     let old_l = rt.lines_l[left_at]
     let old_r = rt.lines_r[slot * rt.cap + index]
     rt.lines_l[left_at] = left

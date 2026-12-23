@@ -147,8 +147,10 @@ pub fn MixEngine.set_limiter_enabled(mut engine: MixEngine, enabled: bool) {
     engine.limiter = Limiter.from_config(enabled, engine.scene.master.limiter_ceiling_db, engine.scene.master.limiter_lookahead_ms, engine.sample_rate)
 }
 
-pub fn MixEngine.set_compatibility_mode(mut engine: MixEngine, enabled: bool) {
+pub fn MixEngine.set_compatibility_mode(mut engine: MixEngine, enabled: bool) -> PublishDelta {
+    let delta = publish_transition(engine.scene.compatibility_mode, enabled)
     engine.scene.compatibility_mode = enabled
+    delta
 }
 
 pub fn MixEngine.process_frame(mut engine: MixEngine, inputs: [(f64, f64)]) -> (f64, f64) {

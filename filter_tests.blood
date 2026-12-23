@@ -192,6 +192,42 @@ test "noise reduction delay and alignment follow the scene flags" {
     assert same_samples(dry.output, same.output)
 }
 
+priv fn run_high_rate(sample_rate: u32, frames: u64) {
+    assert nr_delay_samples(sample_rate) <= NR_ALIGN_CAP
+    let scene = default_scene()
+    scene.sample_rate = sample_rate
+    scene.master.limiter_enabled = false
+    let engine = MixEngine.from_scene(scene, sample_rate)
+    assert engine.nr.delay <= NR_ALIGN_CAP
+    assert engine.nr.cap == NR_ALIGN_CAP
+    for _ in 0..frames {
+        let mixed = engine.process_frame([(0.1, -0.1), (0.05, 0.05)])
+        assert std.f64.is_finite(mixed.0)
+        assert std.f64.is_finite(mixed.1)
+    }
+}
+
+test "high sample rates keep noise reduction delay inside the align buffer" {
+    assert sanitize_sr(0) == 48000
+    assert sanitize_sr(384000) == 384000
+    assert sanitize_sr(768000) == 768000
+    assert sanitize_sr(768001) == 768000
+    assert nr_delay_samples(384000) == 7680
+    assert nr_delay_samples(768000) == NR_ALIGN_CAP
+    run_high_rate(384000, 7681)
+    run_high_rate(768000, 7681)
+    let scene = default_scene()
+    scene.master.limiter_enabled = false
+    let rt = NrRuntime.from_scene(scene, 768000)
+    assert rt.delay <= NR_ALIGN_CAP
+    rt.align_idx = NR_ALIGN_CAP
+    rt.begin_frame()
+    let passthrough = rt.tick(0, 0.25, -0.5)
+    rt.end_frame()
+    assert filter_near(passthrough.0, 0.25, 1.0e-12)
+    assert filter_near(passthrough.1, -0.5, 1.0e-12)
+}
+
 test "enabled noise reduction delays a silent partner strip" {
     let scene = filter_dry_scene(2)
     scene.strips[0].nr_enabled = true

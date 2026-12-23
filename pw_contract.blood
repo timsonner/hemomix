@@ -53,7 +53,7 @@ priv fn node_prop(props: NodeProps, key: str) -> str {
 
 pub fn format_published_nodes(compatibility_mode: bool) -> str {
     let text = ""
-    let nodes = published_nodes(compatibility_mode)
+    let nodes = publish_startup(compatibility_mode).create
     for i in 0..nodes.len() {
         let props = nodes[i].clone()
         text.push("node ${i}\n")

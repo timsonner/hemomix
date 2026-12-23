@@ -55,7 +55,7 @@ Print the published mix node contract for a scene, or for the built-in default s
 ./hemomix nodes --scene scene.json
 ```
 
-`compatibility_mode` defaults to true. In that mode Hemomix publishes `hemomix.mix-mic` as `Audio/Source/Virtual` and `hemomix.out` as `Audio/Source`. Both nodes read the same post-limiter mix buffer. Set `compatibility_mode` to false to publish only the virtual Mix Mic.
+`compatibility_mode` defaults to true. In that mode Hemomix publishes `hemomix.mix-mic` as `Audio/Source/Virtual` and `hemomix.out` as `Audio/Source`. Both nodes read the same post-limiter mix buffer. Set `compatibility_mode` to false to publish only the virtual Mix Mic. Slice 2 records that contract and the toggle/teardown deltas in pure helpers. Slice 3 will apply those deltas to live PipeWire nodes.
 
 Mix stereo WAV files through a scene, or through the built-in default scene when `--scene` is omitted:
 
@@ -66,7 +66,7 @@ Mix stereo WAV files through a scene, or through the built-in default scene when
 
 If no input paths are given, Hemomix reads each strip `source` from the scene. The CLI writes a 32-bit float stereo WAV and prints per-strip and master peak/RMS dBFS telemetry.
 
-Input WAVs must be mono or stereo 16-bit PCM or 32-bit float, and every file in one mix must share a sample rate. Mono files are copied to both channels.
+Input WAVs must be mono or stereo 16-bit PCM or 32-bit float, with a sample rate from 1 to 768000 Hz, and every file in one mix must share a sample rate. Mono files are copied to both channels.
 
 ## Mixer UI
 
@@ -103,6 +103,6 @@ Noise reduction uses an embedded RNNoise model ported from nnnoiseless 0.5.2. Wh
 
 ## Roadmap
 
-Slice 2: native GPU mixer UI with Blood `pkg/ui`, showing strips, meters, EQ, compressors, and the master limiter.
+Slice 2: native GPU mixer UI with Blood `pkg/ui`, showing strips, meters, EQ, compressors, and the master limiter. This slice also defines the dual-publish contract, `compatibility_mode`, and the pure startup, toggle, and teardown helpers.
 
-Slice 3: PipeWire integration through `libpipewire` C FFI or an `omamix-pw` bridge. The backend will create nodes from `published_nodes` and feed both outputs from the same post-limiter mix buffer. The Blood DSP core stays host-agnostic. See `docs/ARCHITECTURE.md`.
+Slice 3: PipeWire integration through `libpipewire` C FFI or an `omamix-pw` bridge. The backend will apply the Slice 2 publish deltas, create nodes from `published_nodes`, and feed both outputs from the same post-limiter mix buffer. The Blood DSP core stays host-agnostic. See `docs/ARCHITECTURE.md`.

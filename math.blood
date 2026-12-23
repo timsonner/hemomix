@@ -2,6 +2,7 @@ namespace hemomix
 
 pub const SILENCE_DB: f64 = -120.0
 pub const DEFAULT_SR: u32 = 48000
+pub const MAX_SR: u32 = 768000
 pub const EQ_BAND_COUNT: u64 = 10
 
 pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
@@ -39,7 +40,13 @@ pub fn balance_pan(pan: f64) -> (f64, f64) {
 }
 
 pub fn sanitize_sr(sample_rate: u32) -> u32 {
-    if sample_rate == 0 { DEFAULT_SR } else { sample_rate }
+    if sample_rate == 0 {
+        DEFAULT_SR
+    } else if sample_rate > MAX_SR {
+        MAX_SR
+    } else {
+        sample_rate
+    }
 }
 
 pub fn nyquist_limit(freq_hz: f64, sample_rate: u32) -> f64 {
