@@ -148,7 +148,7 @@ pub fn tooltip_with<Msg>(
     config: TooltipConfig,
 ) {
     if !visible || text == "" { return }
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let max_w = ui.nonneg_f32(config.max_width)
     let enter_dy: f32 = match config.side {
         PopoverSide.Top => TOOLTIP_ENTER_DY
@@ -159,9 +159,9 @@ pub fn tooltip_with<Msg>(
         overlay: true
         blocks_input: false
         bg: .Some(t.text)
-        border_w: 1.0
+        border_w: kit_border_w_in(v, 1.0)
         border: .Some(t.border.with_alpha(TOOLTIP_BORDER_ALPHA))
-        radius: TOOLTIP_RADIUS
+        radius: kit_radius_in(v, TOOLTIP_RADIUS)
         pad: ui.Insets.xy(8.0, 4.0)
         shadow_blur: TOOLTIP_SHADOW_BLUR
         shadow_dy: TOOLTIP_SHADOW_DY
@@ -171,7 +171,7 @@ pub fn tooltip_with<Msg>(
     v.row(key, ui.Box { w: .Hug, h: .Hug, max_w, style: tip_st }, |mut v| {
         v.describe(0u8, text)
         let label_st = v.style(ui.Style {
-            font: ui.Font.sized(TOOLTIP_FONT_PT, ui.FACE_MEDIUM)
+            font: kit_font_in(v, TOOLTIP_FONT_PT, ui.FACE_MEDIUM, .Left)
             color: .Some(t.bg)
         })
         v.text("label", text, label_st)

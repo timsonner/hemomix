@@ -30,6 +30,7 @@ pub struct View<Msg> {
     open: Vec<u32>
     priv next_ord: Vec<u32>
     priv scopes: Vec<ui.engine.KeyScope> = []
+    priv kit_tokens: Vec<ui.KitTokens> = []
     /// First `Decl` index declared in this `View`'s scope (non-zero inside `View.scope`); guards
     /// last-node mutators and message slots against editing an enclosing scope's node.
     priv msg_floor: u64 = 0u64
@@ -161,6 +162,7 @@ pub fn View.begin<Msg>(mut v: ui.View<Msg>) {
     v.next_ord.clear()
     v.next_ord.push(0u32)
     v.scopes.clear()
+    v.kit_tokens.clear()
     v.hover_trail.clear()
     v.hovered = ui.Id.none()
     v.reads_viewport = false
@@ -1051,6 +1053,7 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64, 
         open: std.mem.replace(mut v.open, [])
         next_ord: std.mem.replace(mut v.next_ord, [])
         scopes: std.mem.replace(mut v.scopes, [])
+        kit_tokens: std.mem.replace(mut v.kit_tokens, [])
         msg_floor
         last_closed: ui.NO_NODE
         hover_trail: std.mem.replace(mut v.hover_trail, [])
@@ -1077,6 +1080,7 @@ priv fn scope_restore_buffers<Msg, Child>(
     start_nodes: u64,
     start_open: u64,
     start_scopes: u64,
+    start_kit_tokens: u64,
     saved_ord: u32,
     had_reply: bool,
     truncate_open: bool,
@@ -1084,6 +1088,9 @@ priv fn scope_restore_buffers<Msg, Child>(
     let scopes = std.mem.replace(mut child.scopes, [])
     if scopes.len() > start_scopes { scopes.truncate(start_scopes) }
     v.scopes = move scopes
+    let kit_tokens = std.mem.replace(mut child.kit_tokens, [])
+    if kit_tokens.len() > start_kit_tokens { kit_tokens.truncate(start_kit_tokens) }
+    v.kit_tokens = move kit_tokens
     let open = std.mem.replace(mut child.open, [])
     if truncate_open && open.len() > start_open { open.truncate(start_open) }
     v.open = move open
@@ -1171,6 +1178,7 @@ priv fn scope_restore_abort<Msg, Child>(
     start_stops: u64,
     start_open: u64,
     start_scopes: u64,
+    start_kit_tokens: u64,
     saved_ord: u32,
     msg_base: u64,
     sf_snap: ui.engine.SimpleFieldScope,
@@ -1186,7 +1194,7 @@ priv fn scope_restore_abort<Msg, Child>(
     let was_probe = entry_probe || child.request_consumed || child.request is .Some(_) || v.request is .Some(_)
         || child.drag_request is .Some(_) || v.drag_request is .Some(_)
         || child.input_request is .Some(_) || v.input_request is .Some(_)
-    scope_restore_buffers<Msg, Child>(mut v, mut child, start_nodes, start_open, start_scopes, saved_ord, had_reply, true)
+    scope_restore_buffers<Msg, Child>(mut v, mut child, start_nodes, start_open, start_scopes, start_kit_tokens, saved_ord, had_reply, true)
     scope_rollback<Msg>(mut v, start_nodes, start_keys, start_marks, start_shares, start_sprung, start_fields, start_stops, msg_base, sf_snap, had_reply, was_probe, saved_consumed, move saved_request, saved_drag_request, move saved_input_request, saved_input_reply, saved_last_closed)
 }
 
@@ -1221,6 +1229,7 @@ pub fn View.scope<Msg, Child>(
     let start_stops = v.field_stops.len()
     let start_open = v.open.len()
     let start_scopes = v.scopes.len()
+    let start_kit_tokens = v.kit_tokens.len()
     let saved_ord = v.next_ord[start_open]
     let had_reply = v.reply is .Some(_) || v.request_consumed
     let entry_probe = had_reply || v.request is .Some(_) || v.drag_request is .Some(_) || v.input_request is .Some(_) || v.is_probe
@@ -1241,7 +1250,7 @@ pub fn View.scope<Msg, Child>(
             let restore_request = std.mem.replace(mut saved_request, .None)
             let restore_input = std.mem.replace(mut saved_input_request, .None)
             if !restored {
-                scope_restore_abort<Msg, Child>(mut v, mut child, start_nodes, start_keys, start_marks, start_shares, start_sprung, start_fields, start_stops, start_open, start_scopes, saved_ord, msg_base, sf_snap, had_reply, entry_probe, saved_consumed, move restore_request, saved_drag_request, move restore_input, saved_input_reply, saved_last_closed)
+                scope_restore_abort<Msg, Child>(mut v, mut child, start_nodes, start_keys, start_marks, start_shares, start_sprung, start_fields, start_stops, start_open, start_scopes, start_kit_tokens, saved_ord, msg_base, sf_snap, had_reply, entry_probe, saved_consumed, move restore_request, saved_drag_request, move restore_input, saved_input_reply, saved_last_closed)
             } else {
                 scope_rollback<Msg>(mut v, start_nodes, start_keys, start_marks, start_shares, start_sprung, start_fields, start_stops, msg_base, sf_snap, had_reply, was_probe, saved_consumed, move restore_request, saved_drag_request, move restore_input, saved_input_reply, saved_last_closed)
             }
@@ -1258,7 +1267,7 @@ pub fn View.scope<Msg, Child>(
     let child_last_closed = child.last_closed
     was_probe = entry_probe || child_consumed || child.request is .Some(_) || v.request is .Some(_) || child.drag_request is .Some(_) || v.drag_request is .Some(_)
         || child.input_request is .Some(_) || v.input_request is .Some(_)
-    scope_restore_buffers<Msg, Child>(mut v, mut child, start_nodes, start_open, start_scopes, saved_ord, had_reply, false)
+    scope_restore_buffers<Msg, Child>(mut v, mut child, start_nodes, start_open, start_scopes, start_kit_tokens, saved_ord, had_reply, false)
     restored = true
     let has_reply = false
     if !had_reply {
@@ -2845,4 +2854,74 @@ pub fn Theme.light() -> ui.Theme {
         subtle: ui.Color.from_rgb(0x71717au32, 1.0)
         accent: ui.Color.from_rgb(0xdc2626u32, 1.0)
     }
+}
+
+
+/// Returns the active merged KitTokens for the current window or subtree scope, or .None when
+/// no kit token scope is active.
+@inline
+@budget(max_heap_allocs: 0)
+pub fn View.kit_tokens<Msg>(v: ui.View<Msg>) -> Option<view ui.KitTokens> {
+    let n = v.kit_tokens.len()
+    if n == 0u64 { return .None }
+    v.kit_tokens.get_view(n - 1u64)
+}
+
+/// Applies tokens as the active kit defaults for the remainder of this frame (merging on top of
+/// any enclosing scope). Cleared automatically at the start of the next frame.
+pub fn View.set_kit_tokens<Msg>(mut v: ui.View<Msg>, tokens: ui.KitTokens) {
+    let n = v.kit_tokens.len()
+    if n == 0u64 {
+        v.kit_tokens.push(tokens.clone())
+    } else {
+        let merged = ui.KitTokens.merge(v.kit_tokens[n - 1u64], tokens)
+        v.kit_tokens[n - 1u64] = move merged
+    }
+}
+
+/// Runs body with tokens merged on top of any active kit token scope, restoring the enclosing
+/// scope on return.
+@inline
+pub fn View.with_kit_tokens<Msg>(
+    mut v: ui.View<Msg>,
+    tokens: ui.KitTokens,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let n = v.kit_tokens.len()
+    let effective = if n == 0u64 {
+        tokens.clone()
+    } else {
+        ui.KitTokens.merge(v.kit_tokens[n - 1u64], tokens)
+    }
+    v.kit_tokens.push(move effective)
+    defer {
+        v.kit_tokens.truncate(n)
+    }
+    body(mut v)
+}
+
+/// Resolves the active (theme, surface) frame of scope against bank and fonts into KitTokens
+/// and runs body within that scope, restoring the enclosing scope on return. When scope is
+/// empty or its ThemeId is not installed in bank, runs body unchanged.
+@inline
+pub fn View.with_theme_scope<Msg>(
+    mut v: ui.View<Msg>,
+    scope: ui.ThemeScopeStack,
+    bank: ui.tokens.ThemeBank,
+    fonts: ui.FontRegistry,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let n = v.kit_tokens.len()
+    if ui.KitTokens.from_theme_scope(scope, bank, fonts) is .Some(tokens) {
+        let effective = if n == 0u64 {
+            tokens
+        } else {
+            ui.KitTokens.merge(v.kit_tokens[n - 1u64], tokens)
+        }
+        v.kit_tokens.push(move effective)
+    }
+    defer {
+        v.kit_tokens.truncate(n)
+    }
+    body(mut v)
 }

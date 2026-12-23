@@ -23,7 +23,7 @@ pub fn dialog<Msg: std.Clone>(
     if !open { return }
     let scrim_alpha: f32 = if theme is .Dark { 0.56 } else { 0.36 }
     let scrim = ui.Color.srgb(0u8, 0u8, 0u8, scrim_alpha)
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let surface = t.surface
     let border = t.subtle.with_alpha(0.35)
     let stack_st = v.style(ui.Style {
@@ -47,9 +47,9 @@ pub fn dialog<Msg: std.Clone>(
                     overlay: true
                     blocks_input: true
                     bg: .Some(surface)
-                    border_w: 1.0
+                    border_w: kit_border_w_in(v, 1.0)
                     border: .Some(border)
-                    radius: DIALOG_RADIUS
+                    radius: kit_radius_in(v, DIALOG_RADIUS)
                     pad: ui.Insets.all(20.0)
                 })
                 v.col("panel", ui.Box { style: panel_st, w: .Fixed { pt: DIALOG_WIDTH }, h: .Hug, gap: 14.0 }, |mut v| {

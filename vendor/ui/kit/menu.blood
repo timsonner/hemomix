@@ -265,13 +265,15 @@ pub fn menu_with<Msg: std.Clone>(
         let _ = move on_close
         return
     }
-    let t = kit_theme(theme)
-    let danger = kit_status_color(theme, .Danger)
-    let item_radius = ui.nonneg_f32(ui.nonneg_f32(config.radius) - 2.0)
+    let t = kit_theme_in(v, theme)
+    let danger = kit_status_color_in(v, theme, .Danger)
+    let menu_radius = if config.radius == 6.0 { kit_radius_in(v, config.radius) } else { config.radius }
+    let item_radius = ui.nonneg_f32(ui.nonneg_f32(menu_radius) - 2.0)
+    let row_h = kit_scaled_height_in(v, MENU_ROW_H, 34.0)
     let pop_cfg = PopoverConfig {
         width: config.width
         max_height: config.max_height
-        radius: config.radius
+        radius: menu_radius
         pad: MENU_PAD
         side: config.side
         align: config.align
@@ -313,7 +315,7 @@ pub fn menu_with<Msg: std.Clone>(
                             bg: .Some(ui.Color.clear())
                             opacity: MENU_DISABLED_OPACITY
                         })
-                        v.row_ix(i, ui.Box { h: .Fixed { pt: MENU_ROW_H }, gap: MENU_GAP, align: .Center, style: row_st }, |mut v| {
+                        v.row_ix(i, ui.Box { h: .Fixed { pt: row_h }, gap: MENU_GAP, align: .Center, style: row_st }, |mut v| {
                             v.describe(ui.DISABLED, "")
                             let lbl_st = v.style(ui.Style {
                                 font: ui.Font.sized(MENU_FONT_PT, ui.FACE_REGULAR)
@@ -322,18 +324,19 @@ pub fn menu_with<Msg: std.Clone>(
                             v.text("label", label, lbl_st)
                         })
                     } else {
-                        v.row_ix(i, ui.Box { h: .Fixed { pt: MENU_ROW_H } }, |mut v| {
+                        v.row_ix(i, ui.Box { h: .Fixed { pt: row_h } }, |mut v| {
                             v.stack("box", ui.Box.fill(), |mut v| {
                                 let id = v.scope_id().child("item")
                                 let (hover_bg, pressed_bg) = kit_button_fill_states(bg, fg)
                                 let item_st = v.style(ui.Style {
-                                    font: ui.Font.sized(MENU_FONT_PT, face)
+                                    font: kit_font_in(v, MENU_FONT_PT, face, .Left)
                                     pad: ui.Insets { left: 8.0, top: 5.0, right: right_pad, bottom: 5.0 }
                                     radius: item_radius
                                     bg: .Some(bg)
                                     hover_bg
                                     pressed_bg
                                     color: .Some(fg)
+                                    pressed_border: kit_focus_border_in(v)
                                     focus_for: id
                                 })
                                 v.button_box("item", label, .Fill, .Fill, item_st, on_select(i.to_u32()))

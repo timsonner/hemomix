@@ -20,86 +20,99 @@ priv fn paint_meter(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, peak_d
     }
 }
 
-priv fn paint_fader(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, db: f64) {
+priv fn paint_fader(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, db: f64, muted: bool) {
     let track_w = 6.0
     let tx = x + (w - track_w) * 0.5
     fill_rect(mut c, tx, y, track_w, h, col_fader_track())
     let frac = fader_frac(db)
     let fill_h = fill_height(h, frac)
-    fill_rect(mut c, tx, y + h - fill_h, track_w, fill_h, col_crimson())
+    let fill = if muted { col_fader_muted() } else { col_ok() }
+    fill_rect(mut c, tx, y + h - fill_h, track_w, fill_h, fill)
     let thumb_h = 14.0
     let thumb_w = w
     let ty = y + h - fill_h - thumb_h * 0.5
     let clamped_ty = std.f32.clamp(ty, y, y + h - thumb_h)
     fill_rect(mut c, x, clamped_ty, thumb_w, thumb_h, col_thumb())
-    fill_rect(mut c, x + 4.0, clamped_ty + 6.0, thumb_w - 8.0, 2.0, col_crimson())
+    fill_rect(mut c, x + 4.0, clamped_ty + 6.0, thumb_w - 8.0, 2.0, fill)
 }
 
-priv fn paint_strip_deck(peak_db: f64, rms_db: f64, fader_db: f64, mut c: ui.canvas.Ctx) {
+priv fn paint_strip_deck(peak_db: f64, rms_db: f64, fader_db: f64, muted: bool, mut c: ui.canvas.Ctx) {
     paint_meter(mut c, 6.0, 8.0, 10.0, METER_TRACK_H, peak_db, rms_db)
     paint_meter(mut c, 20.0, 8.0, 10.0, METER_TRACK_H, peak_db, rms_db)
-    paint_fader(mut c, 40.0, 8.0, 28.0, FADER_TRACK_H, fader_db)
+    paint_fader(mut c, 40.0, 8.0, 28.0, FADER_TRACK_H, fader_db, muted)
 }
 
 priv fn paint_master_deck(peak_l: f64, peak_r: f64, rms_l: f64, rms_r: f64, fader_db: f64, mut c: ui.canvas.Ctx) {
     paint_meter(mut c, 8.0, 8.0, 12.0, METER_TRACK_H, peak_l, rms_l)
     paint_meter(mut c, 24.0, 8.0, 12.0, METER_TRACK_H, peak_r, rms_r)
-    paint_fader(mut c, 48.0, 8.0, 32.0, FADER_TRACK_H, fader_db)
+    paint_fader(mut c, 48.0, 8.0, 32.0, FADER_TRACK_H, fader_db, false)
+}
+
+priv fn kit_sm(kind: ui.kit.ButtonKind) -> ui.kit.ButtonStyle {
+    ui.kit.ButtonStyle { kind, size: .Sm }
 }
 
 priv fn draw_top(state: MixerUi, mut v: ui.View<Msg>) {
     v.row("top", ui.Box { style: v.style(style_panel(col_panel()).with_pad_xy(16.0, 12.0)), w: .Fill, h: .Fixed { pt: 72.0 }, gap: 16.0, align: .Center }) { mut v =>
-        v.col("brand", ui.Box { gap: 2.0, w: .Hug, h: .Hug }) { mut v =>
-            v.text("title", "Hemomix", v.style(style_text(22.0, ui.FACE_BOLD, col_text())))
-            v.text("badge", "MIX MIC", v.style(style_text(11.0, ui.FACE_SEMIBOLD, col_crimson())))
+        v.with_kit_tokens(console_toolbar_kit_tokens()) { mut v =>
+            v.col("brand", ui.Box { gap: 2.0, w: .Hug, h: .Hug }) { mut v =>
+                v.text("title", "Hemomix", v.style(style_text(22.0, ui.FACE_BOLD, col_text())))
+                v.text("badge", "MIX MIC", v.style(style_text(11.0, ui.FACE_SEMIBOLD, col_accent())))
+            }
+            v.rect("rule", ui.Box { style: v.style(style_fill(col_accent())), w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 36.0 } })
+            v.col("scene", ui.Box { gap: 2.0, w: .Hug, h: .Hug }) { mut v =>
+                v.text("scene-k", "SCENE", v.style(style_text(10.0, ui.FACE_SEMIBOLD, col_muted())))
+                v.text("scene-v", state.engine.scene.name, v.style(style_text(16.0, ui.FACE_SEMIBOLD, col_text())))
+            }
+            v.col("rate", ui.Box { gap: 2.0, w: .Hug, h: .Hug }) { mut v =>
+                v.text("rate-k", "CLOCK", v.style(style_text(10.0, ui.FACE_SEMIBOLD, col_muted())))
+                v.text("rate-v", "${state.engine.scene.sample_rate} Hz", v.style(style_text(16.0, ui.FACE_SEMIBOLD, col_text())))
+            }
+            v.col("status", ui.Box { gap: 2.0, w: .Fill, h: .Hug }) { mut v =>
+                v.text("status-k", "STATUS", v.style(style_text(10.0, ui.FACE_SEMIBOLD, col_muted())))
+                v.text("status-v", state.status, v.style(style_text(16.0, ui.FACE_MEDIUM, col_ok())))
+            }
+            ui.kit.button(mut v, "reload", "Reload", kit_sm(.Secondary), .Dark, Msg.Reload)
+            let lim_kind: ui.kit.ButtonKind = if state.engine.scene.master.limiter_enabled { .Primary } else { .Secondary }
+            ui.kit.button(mut v, "lim", badge_label(state.engine.scene.master.limiter_enabled, "Limiter"), kit_sm(lim_kind), .Dark, Msg.ToggleLimiter)
+            let mcomp_kind: ui.kit.ButtonKind = if state.engine.scene.master.comp.enabled { .Primary } else { .Secondary }
+            ui.kit.button(mut v, "mcomp", badge_label(state.engine.scene.master.comp.enabled, "Bus Comp"), kit_sm(mcomp_kind), .Dark, Msg.ToggleMasterComp)
+            ui.kit.switch_compact(mut v, "compat", "Compatibility source", state.engine.scene.compatibility_mode, Msg.ToggleCompatibility, .Dark)
         }
-        v.rect("rule", ui.Box { style: v.style(style_fill(col_crimson())), w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 36.0 } })
-        v.col("scene", ui.Box { gap: 2.0, w: .Hug, h: .Hug }) { mut v =>
-            v.text("scene-k", "SCENE", v.style(style_text(10.0, ui.FACE_SEMIBOLD, col_muted())))
-            v.text("scene-v", state.engine.scene.name, v.style(style_text(16.0, ui.FACE_SEMIBOLD, col_text())))
-        }
-        v.col("rate", ui.Box { gap: 2.0, w: .Hug, h: .Hug }) { mut v =>
-            v.text("rate-k", "CLOCK", v.style(style_text(10.0, ui.FACE_SEMIBOLD, col_muted())))
-            v.text("rate-v", "${state.engine.scene.sample_rate} Hz", v.style(style_text(16.0, ui.FACE_SEMIBOLD, col_text())))
-        }
-        v.col("status", ui.Box { gap: 2.0, w: .Fill, h: .Hug }) { mut v =>
-            v.text("status-k", "STATUS", v.style(style_text(10.0, ui.FACE_SEMIBOLD, col_muted())))
-            v.text("status-v", state.status, v.style(style_text(16.0, ui.FACE_MEDIUM, col_ok())))
-        }
-        v.button_styled("reload", "Reload", v.style(style_btn(col_strip(), col_text())), Msg.Reload)
-        v.button_styled("lim", badge_label(state.engine.scene.master.limiter_enabled, "Limiter"), v.style(style_badge(state.engine.scene.master.limiter_enabled)), Msg.ToggleLimiter)
-        v.button_styled("mcomp", badge_label(state.engine.scene.master.comp.enabled, "Bus Comp"), v.style(style_badge(state.engine.scene.master.comp.enabled)), Msg.ToggleMasterComp)
-        v.button_styled("compat", badge_label(state.engine.scene.compatibility_mode, "Compatibility source"), v.style(style_badge(state.engine.scene.compatibility_mode)), Msg.ToggleCompatibility)
     }
 }
 
 priv fn draw_strip(state: MixerUi, ix: u64, mut v: ui.View<Msg>) {
     let cfg = state.engine.scene.strips[ix]
     let reading = state.engine.strip_reading(ix)
-    let panel_bg = if cfg.mute { rgb(20, 16, 18) } else { col_strip() }
+    let panel_bg = if cfg.mute { col_strip_muted() } else { col_strip() }
     v.col_ix(ix, ui.Box { style: v.style(style_panel(panel_bg)), w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
         v.text(strip_key(ix, "name"), cfg.name, v.style(style_text_center(16.0, ui.FACE_BOLD, col_text())))
         v.row(strip_key(ix, "trim"), ui.Box { gap: 6.0, h: .Hug, align: .Center, justify: .Center }) { mut v =>
-            v.button_styled(strip_key(ix, "trim-dn"), "-", v.style(style_btn(col_panel(), col_text())), Msg.TrimDown { ix })
+            ui.kit.button(mut v, strip_key(ix, "trim-dn"), "-", kit_sm(.Secondary), .Dark, Msg.TrimDown { ix })
             v.text(strip_key(ix, "trim-v"), "Trim ${format_db_ui(cfg.trim_db)}", v.style(style_text(12.0, ui.FACE_TABULAR_MONO, col_muted())))
-            v.button_styled(strip_key(ix, "trim-up"), "+", v.style(style_btn(col_panel(), col_text())), Msg.TrimUp { ix })
+            ui.kit.button(mut v, strip_key(ix, "trim-up"), "+", kit_sm(.Secondary), .Dark, Msg.TrimUp { ix })
         }
         v.row(strip_key(ix, "pan"), ui.Box { gap: 8.0, h: .Hug, align: .Center, justify: .Center }) { mut v =>
-            v.button_styled(strip_key(ix, "pan-l"), "L", v.style(style_btn(col_panel(), col_text())), Msg.PanLeft { ix })
-            v.button_styled(strip_key(ix, "pan-r"), "R", v.style(style_btn(col_panel(), col_text())), Msg.PanRight { ix })
+            ui.kit.button(mut v, strip_key(ix, "pan-l"), "L", kit_sm(.Secondary), .Dark, Msg.PanLeft { ix })
+            ui.kit.button(mut v, strip_key(ix, "pan-r"), "R", kit_sm(.Secondary), .Dark, Msg.PanRight { ix })
         }
         v.text(strip_key(ix, "pan-v"), "Pan ${format_pan_ui(cfg.pan)}", v.style(style_text_center(12.0, ui.FACE_TABULAR_MONO, col_muted())))
         v.row(strip_key(ix, "badges"), ui.Box { gap: 6.0, h: .Hug, align: .Center, justify: .Center }) { mut v =>
-            v.button_styled(strip_key(ix, "hpf"), badge_label(cfg.hpf_enabled, "HPF"), v.style(style_badge(cfg.hpf_enabled)), Msg.ToggleHpf { ix })
-            v.button_styled(strip_key(ix, "eq"), badge_label(cfg.eq_enabled, "EQ"), v.style(style_badge(cfg.eq_enabled)), Msg.ToggleEq { ix })
-            v.button_styled(strip_key(ix, "comp"), badge_label(cfg.comp.enabled, "COMP"), v.style(style_badge(cfg.comp.enabled)), Msg.ToggleComp { ix })
+            let hpf_kind: ui.kit.ButtonKind = if cfg.hpf_enabled { .Primary } else { .Secondary }
+            ui.kit.button(mut v, strip_key(ix, "hpf"), badge_label(cfg.hpf_enabled, "HPF"), kit_sm(hpf_kind), .Dark, Msg.ToggleHpf { ix })
+            let eq_kind: ui.kit.ButtonKind = if cfg.eq_enabled { .Primary } else { .Secondary }
+            ui.kit.button(mut v, strip_key(ix, "eq"), badge_label(cfg.eq_enabled, "EQ"), kit_sm(eq_kind), .Dark, Msg.ToggleEq { ix })
+            let comp_kind: ui.kit.ButtonKind = if cfg.comp.enabled { .Primary } else { .Secondary }
+            ui.kit.button(mut v, strip_key(ix, "comp"), badge_label(cfg.comp.enabled, "COMP"), kit_sm(comp_kind), .Dark, Msg.ToggleComp { ix })
         }
         v.text(strip_key(ix, "hpf-hz"), if cfg.hpf_enabled { format_hz_ui(cfg.hpf_hz) } else { "HPF bypass" }, v.style(style_text_center(11.0, ui.FACE_MEDIUM, col_muted())))
         let deck_peak = reading.peak_dbfs
         let deck_rms = reading.rms_dbfs
         let deck_fader = cfg.fader_db
+        let deck_mute = cfg.mute
         v.canvas_static(strip_key(ix, "deck"), ui.Size { w: 76.0, h: 284.0 }) { mut c =>
-            paint_strip_deck(deck_peak, deck_rms, deck_fader, mut c)
+            paint_strip_deck(deck_peak, deck_rms, deck_fader, deck_mute, mut c)
         }
         v.on_drag { ev =>
             if ev.kind is .Start | .Move {
@@ -110,20 +123,22 @@ priv fn draw_strip(state: MixerUi, ix: u64, mut v: ui.View<Msg>) {
         }
         v.text(strip_key(ix, "fader-v"), "${format_db_ui(cfg.fader_db)} dB", v.style(style_text_center(13.0, ui.FACE_TABULAR_MONO, col_text())))
         v.text(strip_key(ix, "meter-v"), "P ${format_db_ui(reading.peak_dbfs)}  R ${format_db_ui(reading.rms_dbfs)}", v.style(style_text_center(11.0, ui.FACE_TABULAR_MONO, col_muted())))
-        let mute_style = if cfg.mute { style_btn(col_crimson(), col_text()) } else { style_btn(col_panel(), col_text()) }
-        v.button_styled(strip_key(ix, "mute"), if cfg.mute { "MUTED" } else { "MUTE" }, v.style(mute_style), Msg.ToggleMute { ix })
+        let mute_kind: ui.kit.ButtonKind = if cfg.mute { .Danger } else { .Secondary }
+        ui.kit.button(mut v, strip_key(ix, "mute"), if cfg.mute { "MUTED" } else { "MUTE" }, kit_sm(mute_kind), .Dark, Msg.ToggleMute { ix })
     }
 }
 
 priv fn draw_master(state: MixerUi, mut v: ui.View<Msg>) {
     let reading = state.engine.master_reading()
     let master = state.engine.scene.master
-    v.col("master", ui.Box { style: v.style(style_panel(col_master()).with_border(1.0, col_crimson_dim())), w: .Fixed { pt: 220.0 }, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+    v.col("master", ui.Box { style: v.style(style_panel(col_master()).with_border(1.0, col_line())), w: .Fixed { pt: 220.0 }, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
         v.text("master-name", "Mix Mic", v.style(style_text_center(18.0, ui.FACE_BOLD, col_text())))
-        v.text("master-sub", "MASTER BUS", v.style(style_text_center(11.0, ui.FACE_SEMIBOLD, col_crimson())))
+        v.text("master-sub", "MASTER BUS", v.style(style_text_center(11.0, ui.FACE_SEMIBOLD, col_accent())))
         v.row("master-badges", ui.Box { gap: 6.0, h: .Hug, justify: .Center }) { mut v =>
-            v.button_styled("master-comp", badge_label(master.comp.enabled, "COMP"), v.style(style_badge(master.comp.enabled)), Msg.ToggleMasterComp)
-            v.button_styled("master-lim", badge_label(master.limiter_enabled, "LIMIT"), v.style(style_badge(master.limiter_enabled)), Msg.ToggleLimiter)
+            let comp_kind: ui.kit.ButtonKind = if master.comp.enabled { .Primary } else { .Secondary }
+            ui.kit.button(mut v, "master-comp", badge_label(master.comp.enabled, "COMP"), kit_sm(comp_kind), .Dark, Msg.ToggleMasterComp)
+            let lim_kind: ui.kit.ButtonKind = if master.limiter_enabled { .Primary } else { .Secondary }
+            ui.kit.button(mut v, "master-lim", badge_label(master.limiter_enabled, "LIMIT"), kit_sm(lim_kind), .Dark, Msg.ToggleLimiter)
         }
         v.text("ceil", "Ceiling ${format_db_ui(master.limiter_ceiling_db)} dBTP", v.style(style_text_center(12.0, ui.FACE_TABULAR_MONO, col_warn())))
         v.text("look", "Lookahead ${format_db_ui(master.limiter_lookahead_ms)} ms", v.style(style_text_center(11.0, ui.FACE_MEDIUM, col_muted())))
@@ -147,13 +162,15 @@ priv fn draw_master(state: MixerUi, mut v: ui.View<Msg>) {
 }
 
 pub fn draw_mixer(state: MixerUi, mut v: ui.View<Msg>) {
-    v.col("root", ui.Box { style: v.style(style_fill(col_bg()).with_pad_all(16.0)), w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
-        draw_top(state, mut v)
-        v.row("rack", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Start }) { mut v =>
-            for ix in 0..state.engine.scene.strips.len() {
-                draw_strip(state, ix, mut v)
+    v.with_kit_tokens(console_kit_tokens()) { mut v =>
+        v.col("root", ui.Box { style: v.style(style_fill(col_bg()).with_pad_all(16.0)), w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
+            draw_top(state, mut v)
+            v.row("rack", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Start }) { mut v =>
+                for ix in 0..state.engine.scene.strips.len() {
+                    draw_strip(state, ix, mut v)
+                }
+                draw_master(state, mut v)
             }
-            draw_master(state, mut v)
         }
     }
 }

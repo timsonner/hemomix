@@ -216,7 +216,7 @@ pub fn toast_stack<Msg>(
     on_dismiss: |u64| -> Msg,
 ) {
     if items.len() == 0u64 { return }
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let stack_st = v.style(ui.Style {
         overlay: true
         blocks_input: false
@@ -226,16 +226,16 @@ pub fn toast_stack<Msg>(
             let id = items[i].id
             let tone = items[i].tone
             let dismissible = items[i].dismissible
-            let ink = kit_status_color(theme, tone.to_feedback())
+            let ink = kit_status_color_in(v, theme, tone.to_feedback())
             let bg = ui.Color.over_srgb(t.surface, ink, TOAST_BG_ALPHA)
             let border = ink.with_alpha(TOAST_BORDER_ALPHA)
             let card_st = v.style(ui.Style {
                 overlay: true
                 blocks_input: false
                 bg: .Some(bg)
-                border_w: 1.0
+                border_w: kit_border_w_in(v, 1.0)
                 border: .Some(border)
-                radius: TOAST_RADIUS
+                radius: kit_radius_in(v, TOAST_RADIUS)
                 pad: ui.Insets.xy(14.0, 10.0)
                 shadow_blur: TOAST_SHADOW_BLUR
                 shadow_dy: TOAST_SHADOW_DY

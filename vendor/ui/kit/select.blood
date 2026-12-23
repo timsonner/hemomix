@@ -2,6 +2,8 @@
 namespace ui.kit
 
 priv const SELECT_RADIUS: f32 = 6.0
+priv const SELECT_TRIGGER_H: f32 = 34.0
+priv const SELECT_OPTION_H: f32 = 28.0
 
 /// Themed dropdown select. Trigger lives at `key/trigger/action`; when `open`, each option
 /// lives at `key/menu/<index>/item` inside a non-blocking overlay column. Out-of-bounds
@@ -17,25 +19,37 @@ pub fn select<Msg>(
     move on_toggle: Msg,
     pick: |u64| -> Msg,
 ) {
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let trigger_bg = t.bg
     let border = t.subtle.with_alpha(0.35)
     let ink = t.text
     let quiet = t.muted
+    let trigger_h = kit_height_in(v, SELECT_TRIGGER_H)
+    let radius = kit_radius_in(v, SELECT_RADIUS)
+    let border_w = kit_border_w_in(v, 1.0)
+    let pad_xy = kit_pad_xy_in(v, 10.0, 8.0)
+    let trigger_pad = ui.Insets {
+        left: pad_xy.left
+        top: pad_xy.top
+        right: pad_xy.right + 18.0
+        bottom: pad_xy.bottom
+    }
     let has_sel = selected is .Some(ix) && ix < options.len()
     v.col(key, ui.Box { h: .Hug, gap: 4.0 }, |mut v| {
-        v.stack("trigger", ui.Box { h: .Fixed { pt: 34.0 } }, |mut v| {
+        v.stack("trigger", ui.Box { h: .Fixed { pt: trigger_h } }, |mut v| {
             let action_id = v.scope_id().child("action")
             let fg = if has_sel { ink } else { quiet }
             let (hover_bg, pressed_bg) = kit_button_fill_states(trigger_bg, fg)
             let action_st = v.style(ui.Style {
-                pad: ui.Insets { left: 10.0, top: 8.0, right: 28.0, bottom: 8.0 }
-                radius: SELECT_RADIUS
-                border_w: 1.0
+                font: kit_opt_font_in(v, .Left)
+                pad: trigger_pad
+                radius
+                border_w
                 bg: .Some(trigger_bg)
                 hover_bg
                 pressed_bg
                 border: .Some(border)
+                pressed_border: kit_focus_border_in(v)
                 color: .Some(fg)
                 focus_for: action_id
             })
@@ -83,16 +97,23 @@ priv fn option_menu<Msg>(
     pick: |u64| -> Msg,
 ) {
     if labels.len() == 0 { return }
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let menu_bg = t.surface
     let border = t.subtle.with_alpha(0.35)
     let active_bg = t.border
     let ink = t.text
-    let item_radius = SELECT_RADIUS - 2.0
+    let menu_radius = kit_radius_in(v, SELECT_RADIUS)
+    let item_radius = ui.nonneg_f32(menu_radius - 2.0)
+    let border_w = kit_border_w_in(v, 1.0)
+    let item_h = kit_scaled_height_in(v, SELECT_OPTION_H, SELECT_TRIGGER_H)
+    let item_pad = kit_pad_xy_in(v, 8.0, 5.0)
+    let focus_border = kit_focus_border_in(v)
+    let item_border_w = if focus_border is .Some(_) { kit_focus_border_w_in(v, 0.0) } else { 0.0 }
+    let item_border: Option<ui.Color> = if item_border_w > 0.0 { .Some(ui.Color.clear()) } else { .None }
     let menu_st = v.style(ui.Style {
         pad: ui.Insets.all(4.0)
-        radius: SELECT_RADIUS
-        border_w: 1.0
+        radius: menu_radius
+        border_w
         bg: .Some(menu_bg)
         border: .Some(border)
         shadow_blur: 10.0
@@ -105,12 +126,15 @@ priv fn option_menu<Msg>(
         for i in 0..labels.len() {
             let is_sel = selected is .Some(ix) && ix == i
             let face = if is_sel { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
-            v.row_ix(i, ui.Box { h: .Fixed { pt: 28.0 } }, |mut v| {
+            v.row_ix(i, ui.Box { h: .Fixed { pt: item_h } }, |mut v| {
                 let id = v.scope_id().child("item")
                 let item_st = v.style(ui.Style {
-                    font: ui.Font.sized(13.0, face)
-                    pad: ui.Insets.xy(8.0, 5.0)
+                    font: kit_font_in(v, 13.0, face, .Left)
+                    pad: item_pad
                     radius: item_radius
+                    border_w: item_border_w
+                    border: item_border
+                    pressed_border: focus_border
                     bg: .Some(if is_sel { active_bg } else { ui.Color.clear() })
                     color: .Some(ink)
                     focus_for: id

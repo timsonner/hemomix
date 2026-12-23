@@ -154,7 +154,7 @@ pub fn slider<Msg: std.Clone>(
     theme: ui.tokens.Theme,
     on_change: |f32| -> Msg,
 ) {
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let width = slider_width(spec.width)
     let ratio = slider_ratio(value, spec)
     let travel = width - SLIDER_THUMB_SIZE

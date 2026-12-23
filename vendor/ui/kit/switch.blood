@@ -91,13 +91,14 @@ pub fn switch_compact<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: b
 }
 
 priv fn switch_sized<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, move msg: Msg, theme: ui.tokens.Theme, size: SwitchSize) {
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let on_color = t.accent
     let off_color = t.subtle.with_alpha(0.40)
     let thumb_color = t.text
     v.stack(key, ui.Box { h: .Fixed { pt: 42.0 } }, |mut v| {
         let owner = v.scope_id().child("action")
         let action_st = v.style(ui.Style {
+            font: kit_opt_font_in(v, .Left)
             pad: ui.Insets { left: 16.0, top: 12.0, right: size.w + 32.0, bottom: 12.0 }
             bg: .Some(ui.Color.clear())
         })
@@ -112,7 +113,10 @@ priv fn switch_sized<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bo
             // The accent and knob share one response curve. Relayout of the parent
             // still uses the regular reflow spring, independent of the switch.
             let response = ui.motion.SNAP.enter
-            let track_st = v.style(ui.Style { corners: .Capsule, bg: .Some(off_color), focus_for: owner })
+            let focus_border = kit_focus_border_in(v)
+            let track_bw = if focus_border is .Some(_) { kit_focus_border_w_in(v, 0.0) } else { 0.0 }
+            let track_b: Option<ui.Color> = if track_bw > 0.0 { .Some(ui.Color.clear()) } else { .None }
+            let track_st = v.style(ui.Style { corners: .Capsule, border_w: track_bw, border: track_b, pressed_border: focus_border, bg: .Some(off_color), focus_for: owner })
             v.stack("track", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: track_st }, |mut v| {
                 let accent_st = v.style(ui.Style {
                     corners: .Capsule
