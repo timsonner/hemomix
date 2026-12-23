@@ -6,5 +6,7 @@ pub fn on_mixer(mut state: MixerUi, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 pub fn run_ui() -> u8 needs { ui.WindowHost } {
-    ui.app.run("Hemomix", UI_WIN_W, UI_WIN_H, MixerUi.demo(), draw_mixer, on_mixer)
+    let code = ui.app.run("Hemomix", UI_WIN_W, UI_WIN_H, MixerUi.demo(), draw_mixer, on_mixer)
+    let _ = publish_teardown(true)
+    code
 }

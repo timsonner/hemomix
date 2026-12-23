@@ -1,0 +1,753 @@
+namespace hemomix
+
+pub const NR_FRAME: u64 = 480
+pub const NR_WINDOW: u64 = 960
+pub const NR_FREQ: u64 = 481
+pub const NR_BANDS: u64 = 22
+pub const NR_FEATURES: u64 = 42
+pub const NR_CEPS_MEM: u64 = 8
+pub const NR_DELTA_CEPS: u64 = 6
+pub const NR_PITCH_MIN: u64 = 60
+pub const NR_PITCH_MAX: u64 = 768
+pub const NR_PITCH_FRAME: u64 = 960
+pub const NR_PITCH_BUF: u64 = 1728
+pub const NR_FRAME_SHIFT: u64 = 2
+
+pub struct NrDft {
+    pub re: Vec<f32>
+    pub im: Vec<f32>
+}
+
+pub fn NrDft.zero() -> NrDft {
+    NrDft { re: Vec.filled(NR_FREQ, 0.0), im: Vec.filled(NR_FREQ, 0.0) }
+}
+
+pub fn nr_eband(i: u64) -> u64 {
+    match i {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        4 => 4,
+        5 => 5,
+        6 => 6,
+        7 => 7,
+        8 => 8,
+        9 => 10,
+        10 => 12,
+        11 => 14,
+        12 => 16,
+        13 => 20,
+        14 => 24,
+        15 => 28,
+        16 => 34,
+        17 => 40,
+        18 => 48,
+        19 => 60,
+        20 => 78,
+        _ => 100,
+    }
+}
+
+priv fn nr_fft_bits(n: u64) -> u64 {
+    let bits: u64 = 0
+    let v = n
+    while v > 1 {
+        v = v / 2
+        bits += 1
+    }
+    bits
+}
+
+priv fn nr_bitrev(i: u64, bits: u64) -> u64 {
+    let r: u64 = 0
+    let v = i
+    for _ in 0..bits {
+        r = (r << 1) | (v & 1)
+        v = v >> 1
+    }
+    r
+}
+
+priv fn nr_radix2(mut re: Vec<f32>, mut im: Vec<f32>, inverse: bool, bitrev: Vec<u64>, tw_r: Vec<f32>, tw_i: Vec<f32>) {
+    let n = re.len()
+    for i in 0..n {
+        let j = if i < bitrev.len() { bitrev[i] } else { i }
+        if j > i {
+            let tr = re[i]
+            let ti = im[i]
+            re[i] = re[j]
+            im[i] = im[j]
+            re[j] = tr
+            im[j] = ti
+        }
+    }
+    let len = 2
+    let tw_base = 0
+    while len <= n {
+        let half = len / 2
+        let start = 0
+        while start < n {
+            for k in 0..half {
+                let i0 = start + k
+                let i1 = i0 + half
+                let wr = if tw_base + k < tw_r.len() { tw_r[tw_base + k] } else { 1.0 }
+                let wi0 = if tw_base + k < tw_i.len() { tw_i[tw_base + k] } else { 0.0 }
+                let wi = if inverse { 0.0 - wi0 } else { wi0 }
+                let tr = wr * re[i1] - wi * im[i1]
+                let ti = wr * im[i1] + wi * re[i1]
+                re[i1] = re[i0] - tr
+                im[i1] = im[i0] - ti
+                re[i0] = re[i0] + tr
+                im[i0] = im[i0] + ti
+            }
+            start = start + len
+        }
+        tw_base = tw_base + half
+        len = len * 2
+    }
+    if inverse {
+        let inv = 1.0 / n.to_f32()
+        for i in 0..n {
+            re[i] = re[i] * inv
+            im[i] = im[i] * inv
+        }
+    }
+}
+
+pub struct NrFftWork {
+    chirp_fwd_r: Vec<f32> = []
+    chirp_fwd_i: Vec<f32> = []
+    chirp_inv_r: Vec<f32> = []
+    chirp_inv_i: Vec<f32> = []
+    b_fwd_r: Vec<f32> = []
+    b_fwd_i: Vec<f32> = []
+    b_inv_r: Vec<f32> = []
+    b_inv_i: Vec<f32> = []
+    ar: Vec<f32> = []
+    ai: Vec<f32> = []
+    cr: Vec<f32> = []
+    ci: Vec<f32> = []
+    xr: Vec<f32> = []
+    xi: Vec<f32> = []
+    out_re: Vec<f32> = []
+    out_im: Vec<f32> = []
+    ifft_buf: Vec<f32> = []
+    bitrev: Vec<u64> = []
+    tw_r: Vec<f32> = []
+    tw_i: Vec<f32> = []
+    tw64_r: Vec<f32> = []
+    tw64_i: Vec<f32> = []
+    tw960_r: Vec<f32> = []
+    tw960_i: Vec<f32> = []
+    tw15_r: Vec<f32> = []
+    tw15_i: Vec<f32> = []
+    dft3_r: Vec<f32> = []
+    dft3_i: Vec<f32> = []
+    dft5_r: Vec<f32> = []
+    dft5_i: Vec<f32> = []
+}
+
+priv fn nr_fill_chirp(n: u64, inverse: bool) -> (Vec<f32>, Vec<f32>) {
+    let chirp_r: Vec<f32> = Vec.filled(n, 0.0)
+    let chirp_i: Vec<f32> = Vec.filled(n, 0.0)
+    let sign = if inverse { 1.0 } else { 0.0 - 1.0 }
+    for i in 0..n {
+        let ang = sign * std.f32.PI * i.to_f32() * i.to_f32() / n.to_f32()
+        chirp_r[i] = std.f32.cos(ang)
+        chirp_i[i] = std.f32.sin(ang)
+    }
+    (chirp_r, chirp_i)
+}
+
+priv fn nr_fill_b(chirp_r: Vec<f32>, chirp_i: Vec<f32>, m: u64) -> (Vec<f32>, Vec<f32>) {
+    let n = chirp_r.len()
+    let br: Vec<f32> = Vec.filled(m, 0.0)
+    let bi: Vec<f32> = Vec.filled(m, 0.0)
+    for i in 0..n {
+        br[i] = chirp_r[i]
+        bi[i] = 0.0 - chirp_i[i]
+        if i > 0 {
+            br[m - i] = chirp_r[i]
+            bi[m - i] = 0.0 - chirp_i[i]
+        }
+    }
+    let bits = nr_fft_bits(m)
+    let bitrev: Vec<u64> = Vec.filled(m, 0)
+    for i in 0..m {
+        bitrev[i] = nr_bitrev(i, bits)
+    }
+    let tw = nr_fill_twiddles(m)
+    nr_radix2(mut br, mut bi, false, bitrev, tw.0, tw.1)
+    (br, bi)
+}
+
+priv fn nr_fill_twiddles(n: u64) -> (Vec<f32>, Vec<f32>) {
+    let tw_r: Vec<f32> = []
+    let tw_i: Vec<f32> = []
+    let len = 2
+    while len <= n {
+        let half = len / 2
+        for k in 0..half {
+            let ang = 0.0 - std.f32.TAU * k.to_f32() / len.to_f32()
+            tw_r.push(std.f32.cos(ang))
+            tw_i.push(std.f32.sin(ang))
+        }
+        len = len * 2
+    }
+    (tw_r, tw_i)
+}
+
+priv fn nr_fill_tw64() -> (Vec<f32>, Vec<f32>) {
+    nr_fill_twiddles(64)
+}
+
+priv fn nr_fill_tw960() -> (Vec<f32>, Vec<f32>) {
+    let tw_r: Vec<f32> = Vec.filled(960, 0.0)
+    let tw_i: Vec<f32> = Vec.filled(960, 0.0)
+    for n2 in 0..15 {
+        for k1 in 0..64 {
+            let ang = 0.0 - std.f32.TAU * n2.to_f32() * k1.to_f32() / 960.0
+            tw_r[n2 * 64 + k1] = std.f32.cos(ang)
+            tw_i[n2 * 64 + k1] = std.f32.sin(ang)
+        }
+    }
+    (tw_r, tw_i)
+}
+
+priv fn nr_fill_tw15() -> (Vec<f32>, Vec<f32>) {
+    let tw_r: Vec<f32> = Vec.filled(15, 0.0)
+    let tw_i: Vec<f32> = Vec.filled(15, 0.0)
+    for n2 in 0..5 {
+        for k1 in 0..3 {
+            let ang = 0.0 - std.f32.TAU * n2.to_f32() * k1.to_f32() / 15.0
+            tw_r[n2 * 3 + k1] = std.f32.cos(ang)
+            tw_i[n2 * 3 + k1] = std.f32.sin(ang)
+        }
+    }
+    (tw_r, tw_i)
+}
+
+priv fn nr_fill_dft(n: u64) -> (Vec<f32>, Vec<f32>) {
+    let tw_r: Vec<f32> = Vec.filled(n * n, 0.0)
+    let tw_i: Vec<f32> = Vec.filled(n * n, 0.0)
+    for k in 0..n {
+        for t in 0..n {
+            let ang = 0.0 - std.f32.TAU * k.to_f32() * t.to_f32() / n.to_f32()
+            tw_r[k * n + t] = std.f32.cos(ang)
+            tw_i[k * n + t] = std.f32.sin(ang)
+        }
+    }
+    (tw_r, tw_i)
+}
+
+pub fn NrFftWork.new() -> NrFftWork {
+    let tw64 = nr_fill_tw64()
+    let tw960 = nr_fill_tw960()
+    let tw15 = nr_fill_tw15()
+    let dft3 = nr_fill_dft(3)
+    let dft5 = nr_fill_dft(5)
+    NrFftWork {
+        ar: Vec.filled(64, 0.0)
+        ai: Vec.filled(64, 0.0)
+        cr: Vec.filled(NR_WINDOW, 0.0)
+        ci: Vec.filled(NR_WINDOW, 0.0)
+        xr: Vec.filled(NR_WINDOW, 0.0)
+        xi: Vec.filled(NR_WINDOW, 0.0)
+        out_re: Vec.filled(NR_FREQ, 0.0)
+        out_im: Vec.filled(NR_FREQ, 0.0)
+        ifft_buf: Vec.filled(NR_WINDOW, 0.0)
+        tw64_r: tw64.0
+        tw64_i: tw64.1
+        tw960_r: tw960.0
+        tw960_i: tw960.1
+        tw15_r: tw15.0
+        tw15_i: tw15.1
+        dft3_r: dft3.0
+        dft3_i: dft3.1
+        dft5_r: dft5.0
+        dft5_i: dft5.1
+    }
+}
+
+priv fn NrFftWork.bluestein(mut work: NrFftWork, inverse: bool) {
+    let n = NR_WINDOW
+    let m = work.ar.len()
+    for i in 0..m {
+        work.ar[i] = 0.0
+        work.ai[i] = 0.0
+    }
+    for i in 0..n {
+        let chirp_r = if inverse { work.chirp_inv_r[i] } else { work.chirp_fwd_r[i] }
+        let chirp_i = if inverse { work.chirp_inv_i[i] } else { work.chirp_fwd_i[i] }
+        work.ar[i] = work.xr[i] * chirp_r - work.xi[i] * chirp_i
+        work.ai[i] = work.xr[i] * chirp_i + work.xi[i] * chirp_r
+    }
+    nr_radix2(mut work.ar, mut work.ai, false, work.bitrev, work.tw_r, work.tw_i)
+    for i in 0..m {
+        let b_r = if inverse { work.b_inv_r[i] } else { work.b_fwd_r[i] }
+        let b_i = if inverse { work.b_inv_i[i] } else { work.b_fwd_i[i] }
+        work.cr[i] = work.ar[i] * b_r - work.ai[i] * b_i
+        work.ci[i] = work.ar[i] * b_i + work.ai[i] * b_r
+    }
+    nr_radix2(mut work.cr, mut work.ci, true, work.bitrev, work.tw_r, work.tw_i)
+    for k in 0..n {
+        let chirp_r = if inverse { work.chirp_inv_r[k] } else { work.chirp_fwd_r[k] }
+        let chirp_i = if inverse { work.chirp_inv_i[k] } else { work.chirp_fwd_i[k] }
+        work.xr[k] = work.cr[k] * chirp_r - work.ci[k] * chirp_i
+        work.xi[k] = work.cr[k] * chirp_i + work.ci[k] * chirp_r
+    }
+}
+
+priv fn nr_bitrev64(i: u64) -> u64 {
+    nr_bitrev(i, 6)
+}
+
+pub fn NrFftWork.fft64(mut work: NrFftWork, inverse: bool) {
+    let ar = work.ar
+    let ai = work.ai
+    let twr = work.tw64_r
+    let twi = work.tw64_i
+    for i in 0..64 {
+        let j = nr_bitrev64(i)
+        if j > i {
+            let tr = ar[i]
+            let ti = ai[i]
+            ar[i] = ar[j]
+            ai[i] = ai[j]
+            ar[j] = tr
+            ai[j] = ti
+        }
+    }
+    let len: u64 = 2
+    let tw_base: u64 = 0
+    while len <= 64 {
+        let half = len / 2
+        let start: u64 = 0
+        while start < 64 {
+            for k in 0..half {
+                let wr = twr[tw_base + k]
+                let wi0 = twi[tw_base + k]
+                let wi = if inverse { 0.0 - wi0 } else { wi0 }
+                let i0 = start + k
+                let i1 = i0 + half
+                let tr = wr * ar[i1] - wi * ai[i1]
+                let ti = wr * ai[i1] + wi * ar[i1]
+                ar[i1] = ar[i0] - tr
+                ai[i1] = ai[i0] - ti
+                ar[i0] = ar[i0] + tr
+                ai[i0] = ai[i0] + ti
+            }
+            start = start + len
+        }
+        tw_base = tw_base + half
+        len = len * 2
+    }
+    work.ar = ar
+    work.ai = ai
+}
+
+pub fn NrFftWork.dft_small(mut work: NrFftWork, n: u64, inverse: bool) {
+    let ar = work.ar
+    let ai = work.ai
+    let buf = work.ifft_buf
+    let twr = if n == 3 { work.dft3_r.clone() } else { work.dft5_r.clone() }
+    let twi = if n == 3 { work.dft3_i.clone() } else { work.dft5_i.clone() }
+    for i in 0..n {
+        buf[90 + i] = ar[i]
+        buf[100 + i] = ai[i]
+    }
+    for k in 0..n {
+        let sr = 0.0
+        let si = 0.0
+        for t in 0..n {
+            let wr = twr[k * n + t]
+            let wi0 = twi[k * n + t]
+            let wi = if inverse { 0.0 - wi0 } else { wi0 }
+            sr = sr + buf[90 + t] * wr - buf[100 + t] * wi
+            si = si + buf[90 + t] * wi + buf[100 + t] * wr
+        }
+        ar[k] = sr
+        ai[k] = si
+    }
+    work.ar = ar
+    work.ai = ai
+    work.ifft_buf = buf
+}
+
+priv fn NrFftWork.fft15_snapshot(mut work: NrFftWork) {
+    let buf = work.ifft_buf
+    let ar = work.ar
+    let ai = work.ai
+    for i in 0..15 {
+        buf[60 + i] = ar[i]
+        buf[75 + i] = ai[i]
+    }
+    work.ifft_buf = buf
+}
+
+priv fn NrFftWork.fft15_load3(mut work: NrFftWork, n2: u64) {
+    let buf = work.ifft_buf
+    let ar = work.ar
+    let ai = work.ai
+    for n1 in 0..3 {
+        ar[n1] = buf[60 + n2 + 5 * n1]
+        ai[n1] = buf[75 + n2 + 5 * n1]
+    }
+    work.ar = ar
+    work.ai = ai
+}
+
+priv fn NrFftWork.fft15_store3(mut work: NrFftWork, n2: u64) {
+    let buf = work.ifft_buf
+    let ar = work.ar
+    let ai = work.ai
+    for k1 in 0..3 {
+        buf[n2 * 3 + k1] = ar[k1]
+        buf[15 + n2 * 3 + k1] = ai[k1]
+    }
+    work.ifft_buf = buf
+}
+
+priv fn NrFftWork.apply_tw15(mut work: NrFftWork, inverse: bool) {
+    let buf = work.ifft_buf
+    let twr = work.tw15_r
+    let twi = work.tw15_i
+    for n2 in 0..5 {
+        for k1 in 0..3 {
+            let ix = n2 * 3 + k1
+            let wr = twr[ix]
+            let wi0 = twi[ix]
+            let wi = if inverse { 0.0 - wi0 } else { wi0 }
+            let re = buf[n2 * 3 + k1]
+            let im = buf[15 + n2 * 3 + k1]
+            buf[n2 * 3 + k1] = re * wr - im * wi
+            buf[15 + n2 * 3 + k1] = re * wi + im * wr
+        }
+    }
+    work.ifft_buf = buf
+}
+
+priv fn NrFftWork.fft15_load5(mut work: NrFftWork, k1: u64) {
+    let buf = work.ifft_buf
+    let ar = work.ar
+    let ai = work.ai
+    for n2 in 0..5 {
+        ar[n2] = buf[n2 * 3 + k1]
+        ai[n2] = buf[15 + n2 * 3 + k1]
+    }
+    work.ar = ar
+    work.ai = ai
+}
+
+priv fn NrFftWork.fft15_store5(mut work: NrFftWork, k1: u64) {
+    let ar = work.ar
+    let ai = work.ai
+    let out_re = work.out_re
+    let out_im = work.out_im
+    for k2 in 0..5 {
+        out_re[k1 + 3 * k2] = ar[k2]
+        out_im[k1 + 3 * k2] = ai[k2]
+    }
+    work.out_re = out_re
+    work.out_im = out_im
+}
+
+priv fn NrFftWork.fft15_finish(mut work: NrFftWork) {
+    let ar = work.ar
+    let ai = work.ai
+    let out_re = work.out_re
+    let out_im = work.out_im
+    for i in 0..15 {
+        ar[i] = out_re[i]
+        ai[i] = out_im[i]
+    }
+    work.ar = ar
+    work.ai = ai
+}
+
+pub fn NrFftWork.fft15(mut work: NrFftWork, inverse: bool) {
+    work.fft15_snapshot()
+    for n2 in 0..5 {
+        work.fft15_load3(n2)
+        work.dft_small(3, inverse)
+        work.fft15_store3(n2)
+    }
+    work.apply_tw15(inverse)
+    for k1 in 0..3 {
+        work.fft15_load5(k1)
+        work.dft_small(5, inverse)
+        work.fft15_store5(k1)
+    }
+    work.fft15_finish()
+}
+
+priv fn NrFftWork.gather64(mut work: NrFftWork, n2: u64) {
+    let ar = work.ar
+    let ai = work.ai
+    let xr = work.xr
+    let xi = work.xi
+    for n1 in 0..64 {
+        ar[n1] = xr[n2 + 15 * n1]
+        ai[n1] = xi[n2 + 15 * n1]
+    }
+    work.ar = ar
+    work.ai = ai
+}
+
+priv fn NrFftWork.scatter64(mut work: NrFftWork, n2: u64) {
+    let ar = work.ar
+    let ai = work.ai
+    let cr = work.cr
+    let ci = work.ci
+    for k1 in 0..64 {
+        cr[n2 * 64 + k1] = ar[k1]
+        ci[n2 * 64 + k1] = ai[k1]
+    }
+    work.cr = cr
+    work.ci = ci
+}
+
+priv fn NrFftWork.gather15(mut work: NrFftWork, k1: u64) {
+    let ar = work.ar
+    let ai = work.ai
+    let cr = work.cr
+    let ci = work.ci
+    for n2 in 0..15 {
+        ar[n2] = cr[n2 * 64 + k1]
+        ai[n2] = ci[n2 * 64 + k1]
+    }
+    work.ar = ar
+    work.ai = ai
+}
+
+priv fn NrFftWork.scatter15(mut work: NrFftWork, k1: u64) {
+    let ar = work.ar
+    let ai = work.ai
+    let xr = work.xr
+    let xi = work.xi
+    for k2 in 0..15 {
+        xr[k1 + 64 * k2] = ar[k2]
+        xi[k1 + 64 * k2] = ai[k2]
+    }
+    work.xr = xr
+    work.xi = xi
+}
+
+priv fn NrFftWork.apply_tw960(mut work: NrFftWork, inverse: bool) {
+    let cr = work.cr
+    let ci = work.ci
+    let twr = work.tw960_r
+    let twi = work.tw960_i
+    for n2 in 0..15 {
+        for k1 in 0..64 {
+            let ix = n2 * 64 + k1
+            let wr = twr[ix]
+            let wi0 = twi[ix]
+            let wi = if inverse { 0.0 - wi0 } else { wi0 }
+            let re = cr[ix]
+            let im = ci[ix]
+            cr[ix] = re * wr - im * wi
+            ci[ix] = re * wi + im * wr
+        }
+    }
+    work.cr = cr
+    work.ci = ci
+}
+
+priv fn NrFftWork.fft960(mut work: NrFftWork, inverse: bool) {
+    for n2 in 0..15 {
+        work.gather64(n2)
+        work.fft64(inverse)
+        work.scatter64(n2)
+    }
+    work.apply_tw960(inverse)
+    for k1 in 0..64 {
+        work.gather15(k1)
+        work.fft15(inverse)
+        work.scatter15(k1)
+    }
+}
+
+pub fn NrFftWork.real_fft_into(mut work: NrFftWork, input: Vec<f32>, move out: NrDft) -> NrDft {
+    for i in 0..NR_WINDOW {
+        work.xr[i] = if i < input.len() { input[i] } else { 0.0 }
+        work.xi[i] = 0.0
+    }
+    work.fft960(false)
+    for k in 0..NR_FREQ {
+        work.out_re[k] = work.xr[k]
+        work.out_im[k] = work.xi[k]
+        if k < out.re.len() { out.re[k] = work.xr[k] }
+        if k < out.im.len() { out.im[k] = work.xi[k] }
+    }
+    if out.im.len() > 0 { out.im[0] = 0.0 }
+    if out.im.len() >= NR_FREQ { out.im[NR_FREQ - 1] = 0.0 }
+    out
+}
+
+priv fn NrFftWork.real_fft(mut work: NrFftWork, input: Vec<f32>) -> NrDft {
+    work.real_fft_into(input, NrDft.zero())
+}
+
+priv fn NrFftWork.real_ifft(mut work: NrFftWork, spec: NrDft) -> Vec<f32> {
+    work.xr[0] = spec.re[0]
+    work.xi[0] = 0.0
+    work.xr[NR_FREQ - 1] = spec.re[NR_FREQ - 1]
+    work.xi[NR_FREQ - 1] = 0.0
+    for k in 1..(NR_FREQ - 1) {
+        work.xr[k] = spec.re[k]
+        work.xi[k] = spec.im[k]
+        work.xr[NR_WINDOW - k] = spec.re[k]
+        work.xi[NR_WINDOW - k] = 0.0 - spec.im[k]
+    }
+    work.fft960(true)
+    for i in 0..NR_WINDOW {
+        work.ifft_buf[i] = work.xr[i]
+    }
+    work.ifft_buf.clone()
+}
+
+pub fn NrFftWork.real_ifft_into(mut work: NrFftWork, spec: NrDft) {
+    work.xr[0] = spec.re[0]
+    work.xi[0] = 0.0
+    work.xr[NR_FREQ - 1] = spec.re[NR_FREQ - 1]
+    work.xi[NR_FREQ - 1] = 0.0
+    for k in 1..(NR_FREQ - 1) {
+        work.xr[k] = spec.re[k]
+        work.xi[k] = spec.im[k]
+        work.xr[NR_WINDOW - k] = spec.re[k]
+        work.xi[NR_WINDOW - k] = 0.0 - spec.im[k]
+    }
+    work.fft960(true)
+    for i in 0..NR_WINDOW {
+        work.ifft_buf[i] = work.xr[i]
+    }
+}
+
+pub fn nr_real_fft(input: Vec<f32>) -> NrDft {
+    let work = NrFftWork.new()
+    work.real_fft(input)
+}
+
+pub fn nr_real_ifft(spec: NrDft) -> Vec<f32> {
+    let work = NrFftWork.new()
+    work.real_ifft(spec)
+}
+
+pub fn nr_dft_scale(move spec: NrDft, g: f32) -> NrDft {
+    for i in 0..NR_FREQ {
+        spec.re[i] = spec.re[i] * g
+        spec.im[i] = spec.im[i] * g
+    }
+    spec
+}
+
+pub fn nr_dft_mul_gain(move spec: NrDft, gain: Vec<f32>) -> NrDft {
+    for i in 0..NR_FREQ {
+        let g = if i < gain.len() { gain[i] } else { 1.0 }
+        spec.re[i] = spec.re[i] * g
+        spec.im[i] = spec.im[i] * g
+    }
+    spec
+}
+
+pub fn nr_window() -> Vec<f32> {
+    let w: Vec<f32> = Vec.filled(NR_WINDOW, 0.0)
+    for i in 0..NR_FRAME {
+        let s = std.f32.sin(0.5 * std.f32.PI * (i.to_f32() + 0.5) / NR_FRAME.to_f32())
+        let v = std.f32.sin(0.5 * std.f32.PI * s * s)
+        w[i] = v
+        w[NR_WINDOW - i - 1] = v
+    }
+    w
+}
+
+pub fn nr_wnorm(window: Vec<f32>) -> f32 {
+    let sum = 0.0
+    for x in window {
+        sum = sum + x * x
+    }
+    if sum > 0.0 { 1.0 / sum } else { 1.0 }
+}
+
+pub fn nr_dct_table() -> Vec<f32> {
+    let t: Vec<f32> = Vec.filled(NR_BANDS * NR_BANDS, 0.0)
+    for i in 0..NR_BANDS {
+        for j in 0..NR_BANDS {
+            let v = std.f32.cos((i.to_f32() + 0.5) * j.to_f32() * std.f32.PI / NR_BANDS.to_f32())
+            if j == 0 {
+                v = v * std.f32.sqrt(0.5)
+            }
+            t[i * NR_BANDS + j] = v
+        }
+    }
+    t
+}
+
+pub fn nr_dct_into(x: Vec<f32>, table: Vec<f32>, move out: Vec<f32>) -> Vec<f32> {
+    let scale = std.f32.sqrt(2.0 / NR_BANDS.to_f32())
+    for i in 0..NR_BANDS {
+        let sum = 0.0
+        for j in 0..NR_BANDS {
+            let xv = if j < x.len() { x[j] } else { 0.0 }
+            sum = sum + xv * table[j * NR_BANDS + i]
+        }
+        out[i] = sum * scale
+    }
+    out
+}
+
+pub fn nr_dct(x: Vec<f32>, table: Vec<f32>) -> Vec<f32> {
+    nr_dct_into(x, table, Vec.filled(NR_BANDS, 0.0))
+}
+
+pub fn nr_band_corr_into(x: NrDft, p: NrDft, move out: Vec<f32>) -> Vec<f32> {
+    for i in 0..out.len() {
+        out[i] = 0.0
+    }
+    for i in 0..(NR_BANDS - 1) {
+        let band_size = (nr_eband(i + 1) - nr_eband(i)) << NR_FRAME_SHIFT
+        for j in 0..band_size {
+            let frac = j.to_f32() / band_size.to_f32()
+            let idx = (nr_eband(i) << NR_FRAME_SHIFT) + j
+            let corr = if idx < NR_FREQ {
+                x.re[idx] * p.re[idx] + x.im[idx] * p.im[idx]
+            } else {
+                0.0
+            }
+            out[i] = out[i] + (1.0 - frac) * corr
+            out[i + 1] = out[i + 1] + frac * corr
+        }
+    }
+    out[0] = out[0] * 2.0
+    out[NR_BANDS - 1] = out[NR_BANDS - 1] * 2.0
+    out
+}
+
+pub fn nr_band_corr(x: NrDft, p: NrDft) -> Vec<f32> {
+    nr_band_corr_into(x, p, Vec.filled(NR_BANDS, 0.0))
+}
+
+pub fn nr_interp_band_gain_into(band_e: Vec<f32>, move out: Vec<f32>) -> Vec<f32> {
+    for i in 0..out.len() {
+        out[i] = 0.0
+    }
+    for i in 0..(NR_BANDS - 1) {
+        let band_size = (nr_eband(i + 1) - nr_eband(i)) << NR_FRAME_SHIFT
+        for j in 0..band_size {
+            let frac = j.to_f32() / band_size.to_f32()
+            let idx = (nr_eband(i) << NR_FRAME_SHIFT) + j
+            if idx < NR_FREQ {
+                let a = if i < band_e.len() { band_e[i] } else { 0.0 }
+                let b = if i + 1 < band_e.len() { band_e[i + 1] } else { 0.0 }
+                out[idx] = (1.0 - frac) * a + frac * b
+            }
+        }
+    }
+    out
+}
+
+pub fn nr_interp_band_gain(band_e: Vec<f32>) -> Vec<f32> {
+    nr_interp_band_gain_into(band_e, Vec.filled(NR_FREQ, 0.0))
+}

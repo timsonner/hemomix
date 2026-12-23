@@ -21,6 +21,9 @@ test "missing json fields keep mixer defaults" {
     assert scene.strips[0].trim_db == 0.0
     assert scene.strips[0].mute == false
     assert scene.master.limiter_ceiling_db == -1.0
+    assert scene.compatibility_mode
+    assert scene.strips[0].nr_enabled == false
+    assert scene.duck.enabled == false
 }
 
 test "scene save and load through memfs" {

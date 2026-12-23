@@ -16,6 +16,7 @@ pub enum Msg {
     MasterFader { db: f64 }
     ToggleMasterComp
     ToggleLimiter
+    ToggleCompatibility
 }
 
 pub struct MixerUi {
@@ -122,5 +123,8 @@ pub fn MixerUi.apply(mut ui: MixerUi, move msg: Msg) {
         .MasterFader { db } => ui.engine.set_master_fader_db(clamp_fader_db(db)),
         .ToggleMasterComp => ui.engine.set_master_comp(!ui.engine.scene.master.comp.enabled),
         .ToggleLimiter => ui.engine.set_limiter_enabled(!ui.engine.scene.master.limiter_enabled),
+        .ToggleCompatibility => {
+            let _ = ui.engine.set_compatibility_mode(!ui.engine.scene.compatibility_mode)
+        },
     }
 }

@@ -65,8 +65,8 @@ pub fn decode_wav(data: [u8]) -> StereoBuf fails { MixError } {
         pos = body + chunk_sz + (chunk_sz & 1)
     }
     if !has_fmt || !has_data { fail mix_error("WAV missing fmt or data chunk") }
-    if sample_rate == 0 || (channels != 1 && channels != 2) {
-        fail mix_error("WAV requires mono or stereo with a non-zero sample rate")
+    if sample_rate == 0 || sample_rate > MAX_SR || (channels != 1 && channels != 2) {
+        fail mix_error("WAV requires mono or stereo with a sample rate from 1 to 768000 Hz")
     }
     let is_pcm16 = fmt_code == 1 && bits == 16
     let is_f32 = fmt_code == 3 && bits == 32

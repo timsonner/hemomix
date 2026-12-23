@@ -76,8 +76,11 @@ pub fn Strip.process_frame(mut strip: Strip, in_l: f64, in_r: f64) -> (f64, f64)
     let g = strip.fader.tick() * strip.mute.tick()
     l = l * g * strip.pan_l
     r = r * g * strip.pan_r
-    strip.meter.push(l, r)
     (l, r)
+}
+
+pub fn Strip.observe(mut strip: Strip, l: f64, r: f64) {
+    strip.meter.push(l, r)
 }
 
 pub fn Strip.reading(strip: Strip) -> MeterReading {

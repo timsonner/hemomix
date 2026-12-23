@@ -1,0 +1,65 @@
+namespace hemomix
+
+pub const HEMO_MIX_MIC_NODE_NAME: str = "hemomix.mix-mic"
+pub const HEMO_OUT_NODE_NAME: str = "hemomix.out"
+pub const HEMO_OWNED_KEY: str = "hemomix.owned"
+
+pub struct NodeProps {
+    pub pairs: Vec<(str, str)>
+}
+
+priv fn prop(key: str, value: str) -> (str, str) {
+    (key.clone(), value.clone())
+}
+
+pub fn mix_mic_properties() -> NodeProps {
+    let pairs: Vec<(str, str)> = []
+    pairs.push(prop("node.name", HEMO_MIX_MIC_NODE_NAME))
+    pairs.push(prop("node.description", "Hemomix Mix Mic"))
+    pairs.push(prop("media.class", "Audio/Source/Virtual"))
+    pairs.push(prop("node.virtual", "true"))
+    pairs.push(prop(HEMO_OWNED_KEY, "true"))
+    pairs.push(prop("object.linger", "false"))
+    NodeProps { pairs }
+}
+
+pub fn plain_out_properties() -> NodeProps {
+    let pairs: Vec<(str, str)> = []
+    pairs.push(prop("node.name", HEMO_OUT_NODE_NAME))
+    pairs.push(prop("node.description", "Hemomix Out"))
+    pairs.push(prop("media.class", "Audio/Source"))
+    pairs.push(prop(HEMO_OWNED_KEY, "true"))
+    pairs.push(prop("object.linger", "false"))
+    NodeProps { pairs }
+}
+
+pub fn published_nodes(compatibility_mode: bool) -> Vec<NodeProps> {
+    let nodes: Vec<NodeProps> = []
+    nodes.push(mix_mic_properties())
+    if compatibility_mode {
+        nodes.push(plain_out_properties())
+    }
+    nodes
+}
+
+priv fn node_prop(props: NodeProps, key: str) -> str {
+    for pair in props.pairs {
+        if pair.0 == key {
+            return pair.1.clone()
+        }
+    }
+    ""
+}
+
+pub fn format_published_nodes(compatibility_mode: bool) -> str {
+    let text = ""
+    let nodes = publish_startup(compatibility_mode).create
+    for i in 0..nodes.len() {
+        let props = nodes[i].clone()
+        text.push("node ${i}\n")
+        for pair in props.pairs {
+            text.push("${pair.0}=${pair.1}\n")
+        }
+    }
+    text
+}

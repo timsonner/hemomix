@@ -1,0 +1,259 @@
+namespace hemomix
+
+pub struct NrFeatures {
+    input_mem: Vec<f32> = []
+    cepstral_mem: Vec<f32> = []
+    mem_id: u64 = 0
+    mem_hp0: f32 = 0.0
+    mem_hp1: f32 = 0.0
+    synthesis_mem: Vec<f32> = []
+    window: Vec<f32> = []
+    dct_table: Vec<f32> = []
+    wnorm: f32 = 1.0
+    x: NrDft = NrDft { re: [], im: [] }
+    p: NrDft = NrDft { re: [], im: [] }
+    ex: Vec<f32> = []
+    ep: Vec<f32> = []
+    exp: Vec<f32> = []
+    features: Vec<f32> = []
+    pitch: NrPitchFinder = NrPitchFinder {}
+    fft: NrFftWork = NrFftWork {}
+    window_buf: Vec<f32> = []
+    pitch_in: Vec<f32> = []
+    ly: Vec<f32> = []
+    dct_tmp: Vec<f32> = []
+    band_tmp: Vec<f32> = []
+    gain_tmp: Vec<f32> = []
+    frame_out: Vec<f32> = []
+}
+
+pub struct NrDenoise {
+    lastg: Vec<f32> = []
+    rnn: NrRnnState = NrRnnState {}
+    feat: NrFeatures = NrFeatures {}
+    model: NrModel = NrModel {}
+}
+
+pub fn NrFeatures.new() -> NrFeatures {
+    let window = nr_window()
+    NrFeatures {
+        input_mem: Vec.filled(NR_PITCH_BUF, 0.0)
+        cepstral_mem: Vec.filled(NR_CEPS_MEM * NR_BANDS, 0.0)
+        synthesis_mem: Vec.filled(NR_FRAME, 0.0)
+        window
+        dct_table: nr_dct_table()
+        wnorm: nr_wnorm(window)
+        x: NrDft.zero()
+        p: NrDft.zero()
+        ex: Vec.filled(NR_BANDS, 0.0)
+        ep: Vec.filled(NR_BANDS, 0.0)
+        exp: Vec.filled(NR_BANDS, 0.0)
+        features: Vec.filled(NR_FEATURES, 0.0)
+        pitch: NrPitchFinder.new()
+        fft: NrFftWork.new()
+        window_buf: Vec.filled(NR_WINDOW, 0.0)
+        pitch_in: Vec.filled(NR_PITCH_BUF, 0.0)
+        ly: Vec.filled(NR_BANDS, 0.0)
+        dct_tmp: Vec.filled(NR_BANDS, 0.0)
+        band_tmp: Vec.filled(NR_BANDS, 0.0)
+        gain_tmp: Vec.filled(NR_FREQ, 0.0)
+        frame_out: Vec.filled(NR_FRAME, 0.0)
+    }
+}
+
+priv fn NrFeatures.hp_filter(mut feat: NrFeatures, input: Vec<f32>) {
+    let new_idx = feat.input_mem.len() - NR_FRAME
+    for i in 0..new_idx {
+        feat.input_mem[i] = feat.input_mem[i + NR_FRAME]
+    }
+    let a0 = -1.99599
+    let a1 = 0.99600
+    let b0 = -2.0
+    let b1 = 1.0
+    for i in 0..NR_FRAME {
+        let x = if i < input.len() { input[i] } else { 0.0 }
+        let y = x + feat.mem_hp0
+        feat.mem_hp0 = feat.mem_hp1 + (b0 * x - a0 * y)
+        feat.mem_hp1 = b1 * x - a1 * y
+        feat.input_mem[new_idx + i] = y
+    }
+}
+
+priv fn NrFeatures.transform_x(mut feat: NrFeatures, lag: u64) {
+    let start = feat.input_mem.len() - NR_WINDOW - lag
+    for i in 0..NR_WINDOW {
+        let x = if start + i < feat.input_mem.len() { feat.input_mem[start + i] } else { 0.0 }
+        feat.window_buf[i] = x * feat.window[i]
+    }
+    feat.x = feat.fft.real_fft_into(feat.window_buf, move feat.x)
+    feat.x = nr_dft_scale(move feat.x, feat.wnorm)
+    feat.ex = nr_band_corr_into(feat.x, feat.x, move feat.ex)
+}
+
+priv fn NrFeatures.transform_p(mut feat: NrFeatures, lag: u64) {
+    let start = feat.input_mem.len() - NR_WINDOW - lag
+    for i in 0..NR_WINDOW {
+        let x = if start + i < feat.input_mem.len() { feat.input_mem[start + i] } else { 0.0 }
+        feat.window_buf[i] = x * feat.window[i]
+    }
+    feat.p = feat.fft.real_fft_into(feat.window_buf, move feat.p)
+    feat.p = nr_dft_scale(move feat.p, feat.wnorm)
+    feat.ep = nr_band_corr_into(feat.p, feat.p, move feat.ep)
+}
+
+priv fn NrFeatures.find_pitch(mut feat: NrFeatures) -> u64 {
+    let start = feat.input_mem.len() - NR_PITCH_BUF
+    for i in 0..NR_PITCH_BUF {
+        feat.pitch_in[i] = feat.input_mem[start + i]
+    }
+    feat.pitch.process(feat.pitch_in)
+}
+
+pub fn NrFeatures.compute(mut feat: NrFeatures) -> bool {
+    feat.transform_x(0)
+    let pitch_idx = feat.find_pitch()
+    feat.transform_p(pitch_idx)
+    feat.exp = nr_band_corr_into(feat.x, feat.p, move feat.exp)
+    for i in 0..NR_BANDS {
+        feat.exp[i] = feat.exp[i] / std.f32.sqrt(0.001 + feat.ex[i] * feat.ep[i])
+    }
+    feat.dct_tmp = nr_dct_into(feat.exp, feat.dct_table, move feat.dct_tmp)
+    for i in 0..NR_DELTA_CEPS {
+        feat.features[NR_BANDS + 2 * NR_DELTA_CEPS + i] = feat.dct_tmp[i]
+    }
+    feat.features[NR_BANDS + 2 * NR_DELTA_CEPS] = feat.features[NR_BANDS + 2 * NR_DELTA_CEPS] - 1.3
+    feat.features[NR_BANDS + 2 * NR_DELTA_CEPS + 1] = feat.features[NR_BANDS + 2 * NR_DELTA_CEPS + 1] - 0.9
+    feat.features[NR_BANDS + 3 * NR_DELTA_CEPS] = 0.01 * (pitch_idx.to_f32() - 300.0)
+    let log_max = -2.0
+    let follow = -2.0
+    let e = 0.0
+    for i in 0..NR_BANDS {
+        let v = std.f32.log10(0.01 + feat.ex[i])
+        let floor_a = log_max - 7.0
+        let floor_b = follow - 1.5
+        let lv = if v > floor_a { v } else { floor_a }
+        feat.ly[i] = if lv > floor_b { lv } else { floor_b }
+        if feat.ly[i] > log_max { log_max = feat.ly[i] }
+        follow = if (follow - 1.5) > feat.ly[i] { follow - 1.5 } else { feat.ly[i] }
+        e = e + feat.ex[i]
+    }
+    if e < 0.04 {
+        for i in 0..NR_FEATURES {
+            feat.features[i] = 0.0
+        }
+        return true
+    }
+    feat.dct_tmp = nr_dct_into(feat.ly, feat.dct_table, move feat.dct_tmp)
+    for i in 0..NR_BANDS {
+        feat.features[i] = feat.dct_tmp[i]
+    }
+    feat.features[0] = feat.features[0] - 12.0
+    feat.features[1] = feat.features[1] - 4.0
+    let ceps_0_idx = feat.mem_id
+    let ceps_1_idx = if feat.mem_id < 1 { NR_CEPS_MEM + feat.mem_id - 1 } else { feat.mem_id - 1 }
+    let ceps_2_idx = if feat.mem_id < 2 { NR_CEPS_MEM + feat.mem_id - 2 } else { feat.mem_id - 2 }
+    for i in 0..NR_BANDS {
+        feat.cepstral_mem[ceps_0_idx * NR_BANDS + i] = feat.features[i]
+    }
+    feat.mem_id += 1
+    for i in 0..NR_DELTA_CEPS {
+        let c0 = feat.cepstral_mem[ceps_0_idx * NR_BANDS + i]
+        let c1 = feat.cepstral_mem[ceps_1_idx * NR_BANDS + i]
+        let c2 = feat.cepstral_mem[ceps_2_idx * NR_BANDS + i]
+        feat.features[i] = c0 + c1 + c2
+        feat.features[NR_BANDS + i] = c0 - c2
+        feat.features[NR_BANDS + NR_DELTA_CEPS + i] = c0 - 2.0 * c1 + c2
+    }
+    let spec_variability = 0.0
+    if feat.mem_id == NR_CEPS_MEM {
+        feat.mem_id = 0
+    }
+    for i in 0..NR_CEPS_MEM {
+        let min_dist = 1.0e15
+        for j in 0..NR_CEPS_MEM {
+            let dist = 0.0
+            for k in 0..NR_BANDS {
+                let d = feat.cepstral_mem[i * NR_BANDS + k] - feat.cepstral_mem[j * NR_BANDS + k]
+                dist = dist + d * d
+            }
+            if j != i && dist < min_dist {
+                min_dist = dist
+            }
+        }
+        spec_variability = spec_variability + min_dist
+    }
+    feat.features[NR_BANDS + 3 * NR_DELTA_CEPS + 1] = spec_variability / NR_CEPS_MEM.to_f32() - 2.1
+    false
+}
+
+pub fn NrFeatures.pitch_filter(mut feat: NrFeatures, gain: Vec<f32>) {
+    for i in 0..NR_BANDS {
+        let g = if i < gain.len() { gain[i] } else { 0.0 }
+        if feat.exp[i] > g {
+            feat.band_tmp[i] = 1.0
+        } else {
+            let exp_sq = feat.exp[i] * feat.exp[i]
+            let g_sq = g * g
+            feat.band_tmp[i] = exp_sq * (1.0 - g_sq) / (0.001 + g_sq * (1.0 - exp_sq))
+        }
+        feat.band_tmp[i] = std.f32.clamp(feat.band_tmp[i], 0.0, 1.0)
+        feat.band_tmp[i] = std.f32.sqrt(feat.band_tmp[i])
+        feat.band_tmp[i] = feat.band_tmp[i] * std.f32.sqrt(feat.ex[i] / (1.0e-8 + feat.ep[i]))
+    }
+    feat.gain_tmp = nr_interp_band_gain_into(feat.band_tmp, move feat.gain_tmp)
+    feat.x.re[0] = feat.x.re[0] + feat.p.re[0] * feat.gain_tmp[0]
+    feat.x.im[0] = feat.x.im[0] + feat.p.im[0] * feat.gain_tmp[0]
+    for k in 1..NR_FREQ {
+        feat.x.re[k] = feat.x.re[k] + feat.p.re[k] * feat.gain_tmp[k]
+        feat.x.im[k] = feat.x.im[k] + feat.p.im[k] * feat.gain_tmp[k]
+    }
+    feat.band_tmp = nr_band_corr_into(feat.x, feat.x, move feat.band_tmp)
+    for i in 0..NR_BANDS {
+        feat.band_tmp[i] = std.f32.sqrt(feat.ex[i] / (1.0e-8 + feat.band_tmp[i]))
+    }
+    feat.gain_tmp = nr_interp_band_gain_into(feat.band_tmp, move feat.gain_tmp)
+    feat.x = nr_dft_mul_gain(move feat.x, feat.gain_tmp)
+}
+
+pub fn NrFeatures.synthesis(mut feat: NrFeatures) -> Vec<f32> {
+    feat.fft.real_ifft_into(feat.x)
+    for i in 0..NR_WINDOW {
+        feat.fft.ifft_buf[i] = feat.fft.ifft_buf[i] / 2.0 * feat.window[i]
+    }
+    for i in 0..NR_FRAME {
+        feat.frame_out[i] = feat.fft.ifft_buf[i] + feat.synthesis_mem[i]
+        feat.synthesis_mem[i] = feat.fft.ifft_buf[NR_FRAME + i]
+    }
+    feat.frame_out.clone()
+}
+
+pub fn NrDenoise.from_model(move model: NrModel) -> NrDenoise {
+    NrDenoise {
+        lastg: Vec.filled(NR_BANDS, 0.0)
+        rnn: NrRnnState.from_model(model)
+        feat: NrFeatures.new()
+        model
+    }
+}
+
+pub fn NrDenoise.new() -> NrDenoise {
+    NrDenoise.from_model(nr_load_model())
+}
+
+pub fn NrDenoise.process_frame(mut dn: NrDenoise, input: Vec<f32>) -> Vec<f32> {
+    dn.feat.hp_filter(input)
+    let silence = dn.feat.compute()
+    if !silence {
+        let got = dn.rnn.compute(dn.model, dn.feat.features)
+        let g = got.0
+        dn.feat.pitch_filter(g)
+        for i in 0..NR_BANDS {
+            let prev = 0.6 * dn.lastg[i]
+            if g[i] < prev { g[i] = prev }
+            dn.lastg[i] = g[i]
+        }
+        dn.feat.gain_tmp = nr_interp_band_gain_into(g, move dn.feat.gain_tmp)
+        dn.feat.x = nr_dft_mul_gain(move dn.feat.x, dn.feat.gain_tmp)
+    }
+    dn.feat.synthesis()
+}

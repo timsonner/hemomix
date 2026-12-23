@@ -1,0 +1,77 @@
+namespace hemomix
+
+pub struct PublishedOutputs {
+    pub mix_mic: StereoBuf
+    pub plain_out: StereoBuf
+    pub plain_enabled: bool
+}
+
+pub struct PublishDelta {
+    pub create: Vec<NodeProps>
+    pub remove: Vec<str>
+}
+
+priv fn node_names(nodes: Vec<NodeProps>) -> Vec<str> {
+    let names: Vec<str> = []
+    for props in nodes {
+        names.push(node_prop(props, "node.name"))
+    }
+    names
+}
+
+pub fn publish_startup(compatibility_mode: bool) -> PublishDelta {
+    PublishDelta {
+        create: published_nodes(compatibility_mode)
+        remove: []
+    }
+}
+
+pub fn publish_transition(from_compatibility: bool, to_compatibility: bool) -> PublishDelta {
+    let create: Vec<NodeProps> = []
+    let remove: Vec<str> = []
+    if from_compatibility == to_compatibility {
+        return PublishDelta { create, remove }
+    }
+    if to_compatibility {
+        create.push(plain_out_properties())
+    } else {
+        remove.push(HEMO_OUT_NODE_NAME.clone())
+    }
+    PublishDelta { create, remove }
+}
+
+pub fn publish_teardown(compatibility_mode: bool) -> PublishDelta {
+    let create: Vec<NodeProps> = []
+    PublishDelta {
+        create
+        remove: node_names(published_nodes(compatibility_mode))
+    }
+}
+
+pub fn fan_out(mix: StereoBuf, compatibility_mode: bool) -> PublishedOutputs {
+    let mix_mic = mix.clone()
+    if compatibility_mode {
+        PublishedOutputs {
+            mix_mic
+            plain_out: mix.clone()
+            plain_enabled: true
+        }
+    } else {
+        PublishedOutputs {
+            mix_mic
+            plain_out: StereoBuf { sample_rate: mix.sample_rate, samples: [] }
+            plain_enabled: false
+        }
+    }
+}
+
+priv fn same_samples(a: StereoBuf, b: StereoBuf) -> bool {
+    if a.sample_rate != b.sample_rate { return false }
+    if a.samples.len() != b.samples.len() { return false }
+    for i in 0..a.samples.len() {
+        if a.samples[i].to_bits() != b.samples[i].to_bits() {
+            return false
+        }
+    }
+    true
+}

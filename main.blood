@@ -41,8 +41,9 @@ priv fn run_mix(scene_path: str, out_path: str, cli_inputs: Vec<str>) needs { st
     for path in paths {
         bufs.push(read_wav(path)?)
     }
-    let report = mix_inputs(scene, bufs)?
-    write_wav(out_path, report.output)?
+    let report = mix_inputs(scene.clone(), bufs)?
+    let published = fan_out(report.output.clone(), scene.compatibility_mode)
+    write_wav(out_path, published.mix_mic)?
     try { std.sys.Stdio.write_out(format_report(report))? } catch {
         std.sys.IoError { .. } => fail mix_error("failed to write telemetry")
     }
@@ -75,11 +76,44 @@ priv fn wants_ui(args: [str]) -> bool {
     args.len() > 0 && args[0] == "ui"
 }
 
+priv fn wants_nodes(args: [str]) -> bool {
+    args.len() > 0 && args[0] == "nodes"
+}
+
+priv fn nodes_scene_path(args: [str]) -> str {
+    let i = 1
+    while i < args.len() {
+        if (args[i] == "--scene" || args[i] == "-s") && i + 1 < args.len() {
+            return args[i + 1].clone()
+        }
+        i += 1
+    }
+    ""
+}
+
+priv fn run_nodes(scene_path: str) needs { std.sys.Fs, std.sys.Stdio } fails { MixError } {
+    let scene = if scene_path.is_empty() { default_scene() } else { load_scene(scene_path)? }
+    try { std.sys.Stdio.write_out(format_published_nodes(scene.compatibility_mode))? } catch {
+        std.sys.IoError { .. } => fail mix_error("failed to write node contract")
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     provide { ui.WindowHost } {
         let args = std.os.args()
         if wants_ui(args) {
             return run_ui()
+        }
+        if wants_nodes(args) {
+            return try {
+                run_nodes(nodes_scene_path(args))?
+                0
+            } catch {
+                MixError { detail } => {
+                    std.sys.Stdio.eprintln(detail)
+                    1
+                }
+            }
         }
         try {
             let cmd = cli.parse<Cmd>(args)?

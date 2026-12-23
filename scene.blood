@@ -15,6 +15,7 @@ pub struct CompConfig {
     pub ratio: f64 = 4.0
     pub attack_ms: f64 = 10.0
     pub release_ms: f64 = 100.0
+    pub knee_db: f64 = 0.0
     pub makeup_db: f64 = 0.0
 }
 
@@ -31,11 +32,18 @@ pub struct StripConfig {
     pub eq_enabled: bool = false
     pub eq: Vec<EqBand> = []
     pub comp: CompConfig = CompConfig {}
+    pub nr_enabled: bool = false
+    pub nr_mix: f64 = 1.0
+    pub duck_exclude: bool = false
 }
 
 @derive(std.Json, Eq)
 pub struct MasterConfig {
     pub fader_db: f64 = 0.0
+    pub eq_enabled: bool = false
+    pub hpf_enabled: bool = false
+    pub hpf_hz: f64 = 80.0
+    pub eq: Vec<EqBand> = []
     pub comp: CompConfig = CompConfig {}
     pub limiter_enabled: bool = true
     pub limiter_ceiling_db: f64 = -1.0
@@ -46,14 +54,21 @@ pub struct MasterConfig {
 pub struct Scene {
     pub name: str = "default"
     pub sample_rate: u32 = 48000
+    pub compatibility_mode: bool = true
     pub strips: Vec<StripConfig> = []
     pub master: MasterConfig = MasterConfig {}
+    pub duck: DuckConfig = DuckConfig {}
 }
 
 pub fn default_eq() -> Vec<EqBand> {
+    default_eq_at(DEFAULT_SR)
+}
+
+pub fn default_eq_at(sample_rate: u32) -> Vec<EqBand> {
     let bands: Vec<EqBand> = []
     for i in 0..EQ_BAND_COUNT {
-        bands.push(EqBand { freq_hz: default_eq_freq(i) })
+        let freq = default_eq_freq(i)
+        bands.push(EqBand { freq_hz: freq, q: octave_q(freq, sample_rate) })
     }
     bands
 }
@@ -67,7 +82,9 @@ pub fn default_scene() -> Scene {
         name: "default"
         sample_rate: DEFAULT_SR
         strips: [default_strip("voice"), default_strip("desktop")]
-        master: MasterConfig {}
+        master: MasterConfig { eq: default_eq() }
+        compatibility_mode: true
+        duck: DuckConfig {}
     }
 }
 
@@ -82,22 +99,52 @@ pub fn Scene.normalize(mut scene: Scene) {
             strip.name = "strip"
         }
         strip.pan = clamp_f64(strip.pan, -1.0, 1.0)
+        strip.hpf_hz = clamp_f64(strip.hpf_hz, 20.0, 400.0)
         strip.hpf_hz = nyquist_limit(strip.hpf_hz, scene.sample_rate)
         if strip.eq.len() == 0 {
-            strip.eq = default_eq()
+            strip.eq = default_eq_at(scene.sample_rate)
         }
         if strip.eq.len() > EQ_BAND_COUNT {
             strip.eq.truncate(EQ_BAND_COUNT)
         }
-        if strip.comp.ratio < 1.0 {
-            strip.comp.ratio = 1.0
+        for i in 0..strip.eq.len() {
+            strip.eq[i].gain_db = clamp_f64(strip.eq[i].gain_db, -12.0, 12.0)
+            if !(strip.eq[i].q > 0.05) { strip.eq[i].q = 1.0 }
         }
+        strip.comp = normalize_comp(strip.comp)
+        strip.nr_mix = clamp_f64(strip.nr_mix, 0.0, 1.0)
     }
-    if scene.master.comp.ratio < 1.0 {
-        scene.master.comp.ratio = 1.0
+    if scene.master.eq.len() == 0 {
+        scene.master.eq = default_eq_at(scene.sample_rate)
     }
+    if scene.master.eq.len() > EQ_BAND_COUNT {
+        scene.master.eq.truncate(EQ_BAND_COUNT)
+    }
+    for i in 0..scene.master.eq.len() {
+        scene.master.eq[i].gain_db = clamp_f64(scene.master.eq[i].gain_db, -12.0, 12.0)
+        if !(scene.master.eq[i].q > 0.05) { scene.master.eq[i].q = 1.0 }
+    }
+    scene.master.hpf_hz = clamp_f64(scene.master.hpf_hz, 20.0, 400.0)
+    scene.master.hpf_hz = nyquist_limit(scene.master.hpf_hz, scene.sample_rate)
+    scene.master.comp = normalize_comp(scene.master.comp)
     scene.master.limiter_ceiling_db = clamp_f64(scene.master.limiter_ceiling_db, -24.0, 0.0)
     scene.master.limiter_lookahead_ms = clamp_f64(scene.master.limiter_lookahead_ms, 0.0, 20.0)
+    scene.duck.threshold_db = clamp_f64(scene.duck.threshold_db, -60.0, 0.0)
+    scene.duck.depth_db = clamp_f64(scene.duck.depth_db, 0.0, 24.0)
+    scene.duck.attack_ms = clamp_f64(scene.duck.attack_ms, 0.1, 500.0)
+    scene.duck.release_ms = clamp_f64(scene.duck.release_ms, 1.0, 2000.0)
+    scene.duck.hold_ms = clamp_f64(scene.duck.hold_ms, 0.0, 2000.0)
+}
+
+priv fn normalize_comp(cfg: CompConfig) -> CompConfig {
+    let out = cfg
+    out.threshold_db = clamp_f64(out.threshold_db, -60.0, 0.0)
+    out.ratio = clamp_f64(out.ratio, 1.0, 20.0)
+    out.attack_ms = clamp_f64(out.attack_ms, 0.1, 200.0)
+    out.release_ms = clamp_f64(out.release_ms, 1.0, 2000.0)
+    out.knee_db = clamp_f64(out.knee_db, 0.0, 24.0)
+    out.makeup_db = clamp_f64(out.makeup_db, -24.0, 24.0)
+    out
 }
 
 pub fn scene_to_json(scene: Scene) -> str {
