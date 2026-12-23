@@ -1057,11 +1057,14 @@ done
 : > "$tmp/dash_bad"
 if [ -s "$tmp/dash_cand" ]; then
     LC_ALL=C sort -u -o "$tmp/dash_cand" "$tmp/dash_cand"
-    LC_ALL=C xargs awk '
-        /\342\200\223|\342\200\224/ {
-            printf "%s:%d:%s\n", FILENAME, FNR, $0
-        }
-    ' < "$tmp/dash_cand" > "$tmp/dash_bad" || exit 2
+    LC_ALL=C tr '\n' '\0' < "$tmp/dash_cand" > "$tmp/dash_cand_z" || exit 2
+    if [ -s "$tmp/dash_cand_z" ]; then
+        LC_ALL=C xargs -0 awk '
+            /\342\200\223|\342\200\224/ {
+                printf "%s:%d:%s\n", FILENAME, FNR, $0
+            }
+        ' < "$tmp/dash_cand_z" > "$tmp/dash_bad" || exit 2
+    fi
 fi
 if [ -s "$tmp/dash_bad" ]; then
     fail_head "typographic dash in prose ($(wc -l < "$tmp/dash_bad" | tr -d ' ') line(s))"

@@ -130,6 +130,18 @@ printf 'Hello \342\200\224 world\n' > "$repo/doc.md"
 git -C "$repo" add doc.md
 expect_fail_grep "em dash in .md fails" "typographic dash in prose"
 
+# 11b. Dash scan handles tracked filenames containing spaces.
+new_repo
+printf 'bad \342\200\224 dash\n' > "$repo/my file.md"
+git -C "$repo" add -- "my file.md"
+if (cd "$repo" && sh "$tool" >"$out" 2>&1); then
+    no "spaced filename with em dash fails (expected failure)"
+elif grep -qF "my file.md:" "$out"; then
+    ok "spaced filename scanned for typographic dashes"
+else
+    no "spaced filename dash scan output mismatch"
+fi
+
 # 12. Tracked .py notes without --strict pass; --strict fails.
 new_repo
 printf 'x = 1\n' > "$repo/tool.py"

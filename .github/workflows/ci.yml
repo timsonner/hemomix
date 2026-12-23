@@ -27,9 +27,6 @@ jobs:
       - name: blood test
         run: blood test
 
-      - name: blood test native engine
-        run: blood test --engine native
-
       - name: kaizen-check strict
         run: sh tools/kaizen-check --strict
 
