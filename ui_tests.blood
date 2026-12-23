@@ -63,6 +63,15 @@ test "mixer ui mute and fader write through to the scene" {
     assert ui.engine.scene.name == "Broadcast"
 }
 
+test "ui compatibility toggle flips scene compatibility_mode" {
+    let ui = MixerUi.demo()
+    assert ui.engine.scene.compatibility_mode
+    ui.apply(Msg.ToggleCompatibility)
+    assert ui.engine.scene.compatibility_mode == false
+    ui.apply(Msg.ToggleCompatibility)
+    assert ui.engine.scene.compatibility_mode
+}
+
 test "demo meters leave silence after priming" {
     let ui = MixerUi.demo()
     let mic = ui.engine.strip_reading(0)

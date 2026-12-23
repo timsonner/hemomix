@@ -6,7 +6,7 @@ Hemomix is a Blood 0.0.19 audio mixer inspired by Tim Sonner's PipeWire live mix
 
 Main mixer screen: Mic, Music, Browser, and Discord strips with trim, pan, HPF/EQ/COMP badges, vertical faders, and peak/RMS meters, plus the Mix Mic master bus, limiter ceiling, and stereo output meters. Captured from the running Blood UI at 1440×900 logical pixels (2× backing, 2880×1800 PNG).
 
-Each strip applies trim, a high-pass biquad, a 10-band parametric EQ, a compressor, a linearly ramped fader, stereo balance, and mute. Strips sum onto the Mix Mic master bus, then the master compressor and a true-peak limiter with a configurable ceiling. Peak and RMS meters report dBFS.
+Each strip can run noise reduction, then trim, a high-pass biquad, a 10-band parametric EQ, a compressor, a linearly ramped fader, stereo balance, mute, and optional ducking. Strips sum onto the Mix Mic master bus, then master high-pass and EQ, the master fader, the master compressor, and a true-peak limiter with a configurable ceiling. Peak and RMS meters report dBFS.
 
 ## Requirements
 
@@ -48,6 +48,15 @@ Write a default scene:
 ./hemomix init-scene --out scene.json
 ```
 
+Print the published mix node contract for a scene, or for the built-in default scene when `--scene` is omitted:
+
+```sh
+./hemomix nodes
+./hemomix nodes --scene scene.json
+```
+
+`compatibility_mode` defaults to true. In that mode Hemomix publishes `hemomix.mix-mic` as `Audio/Source/Virtual` and `hemomix.out` as `Audio/Source`. Both nodes read the same post-limiter mix buffer. Set `compatibility_mode` to false to publish only the virtual Mix Mic.
+
 Mix stereo WAV files through a scene, or through the built-in default scene when `--scene` is omitted:
 
 ```sh
@@ -67,7 +76,7 @@ Open the native mixer window on the Broadcast demo scene:
 ./hemomix ui
 ```
 
-The window shows the active scene name, sample rate, strip controls, and Mix Mic master. Faders, mute, trim, pan, HPF, EQ, and compressor toggles write through to the same `Scene` / `MixEngine` state the CLI uses. Until PipeWire lands in Slice 3, the UI meters a built-in demo tone bed so the main screen is readable offline.
+The window shows the active scene name, sample rate, strip controls, and Mix Mic master. Faders, mute, trim, pan, HPF, EQ, compressor, limiter, and Compatibility source toggles write through to the same `Scene` / `MixEngine` state the CLI uses. Until PipeWire lands in Slice 3, the UI meters a built-in demo tone bed so the main screen is readable offline.
 
 Headless capture, including CI and machines without a display, uses the Blood Linux host flags:
 
@@ -86,7 +95,9 @@ A live window needs `WAYLAND_DISPLAY` or `DISPLAY`.
 
 ## Scene JSON
 
-A scene stores strip names, optional source paths, trim, fader, pan, mute, high-pass, EQ bands, compressors, and master limiter settings. Missing fields keep the mixer defaults: 0 dB trim and fader, center pan, mute off, high-pass off, flat EQ, compressors bypassed, limiter on at -1 dBTP with 5 ms lookahead.
+A scene stores strip names, optional source paths, trim, fader, pan, mute, high-pass, EQ bands, compressors, noise reduction, ducking, master EQ, master limiter, and `compatibility_mode`. Missing fields keep the mixer defaults: 0 dB trim and fader, center pan, mute off, high-pass off at 80 Hz, flat EQ, compressors bypassed with 0 dB knee, noise reduction off with mix 1.0, ducking off, `compatibility_mode` true, limiter on at -1 dBTP with 5 ms lookahead.
+
+Noise reduction uses an embedded RNNoise model ported from nnnoiseless 0.5.2. When any strip enables it, every strip is delayed by 960 samples at 48 kHz so the mix stays aligned. Ducking defaults are threshold -24 dB, depth 10 dB, attack 10 ms, release 200 ms, hold 250 ms, and sidechain `voice`.
 
 `load_scene` and `save_scene` use `needs { std.sys.Fs }`, so tests can swap in `std.sys.MemFs`.
 
@@ -94,4 +105,4 @@ A scene stores strip names, optional source paths, trim, fader, pan, mute, high-
 
 Slice 2: native GPU mixer UI with Blood `pkg/ui`, showing strips, meters, EQ, compressors, and the master limiter.
 
-Slice 3: PipeWire integration through `libpipewire` C FFI or an `omamix-pw` bridge, publishing Mix Mic as a virtual source while the Blood DSP core stays host-agnostic.
+Slice 3: PipeWire integration through `libpipewire` C FFI or an `omamix-pw` bridge. The backend will create nodes from `published_nodes` and feed both outputs from the same post-limiter mix buffer. The Blood DSP core stays host-agnostic. See `docs/ARCHITECTURE.md`.

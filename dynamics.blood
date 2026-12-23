@@ -41,6 +41,7 @@ pub struct Compressor {
     pub ratio: f64 = 4.0
     pub attack_ms: f64 = 10.0
     pub release_ms: f64 = 100.0
+    pub knee_db: f64 = 0.0
     pub makeup_db: f64 = 0.0
     pub env: f64 = 0.0
     pub gain_reduction_db: f64 = 0.0
@@ -56,6 +57,7 @@ pub fn Compressor.from_config(cfg: CompConfig, sample_rate: u32) -> Compressor {
         ratio: if cfg.ratio < 1.0 { 1.0 } else { cfg.ratio }
         attack_ms: cfg.attack_ms
         release_ms: cfg.release_ms
+        knee_db: clamp_f64(cfg.knee_db, 0.0, 24.0)
         makeup_db: cfg.makeup_db
         sample_rate: sanitize_sr(sample_rate)
     }
@@ -76,11 +78,41 @@ pub fn Compressor.step(mut c: Compressor, l: f64, r: f64) -> (f64, f64) {
         c.env = c.release_c * c.env + (1.0 - c.release_c) * det
     }
     let env_db = lin_to_db(c.env)
-    let over = if std.f64.is_finite(env_db) { env_db - c.threshold_db } else { -120.0 }
-    let gr = if over > 0.0 { over * (1.0 - 1.0 / c.ratio) } else { 0.0 }
+    let level_db = if std.f64.is_finite(env_db) { env_db } else { -120.0 }
+    let reduction = static_reduction_db(level_db, c.threshold_db, c.ratio, c.knee_db)
+    let gr = 0.0 - reduction
     c.gain_reduction_db = gr
-    let g = db_to_lin(-gr + c.makeup_db)
+    let g = db_to_lin(reduction + c.makeup_db)
     (l * g, r * g)
+}
+
+pub fn static_reduction_db(level_db: f64, threshold_db: f64, ratio: f64, knee_db: f64) -> f64 {
+    if !std.f64.is_finite(level_db) {
+        return 0.0
+    }
+    let r = clamp_f64(ratio, 1.0, 20.0)
+    let thresh = clamp_f64(threshold_db, -60.0, 0.0)
+    let knee = clamp_f64(knee_db, 0.0, 24.0)
+    let slope = 1.0 - 1.0 / r
+    if slope <= 0.0 {
+        return 0.0
+    }
+    let gr = if knee <= 0.0 {
+        let over = level_db - thresh
+        if over <= 0.0 { 0.0 } else { 0.0 - over * slope }
+    } else {
+        let half = knee * 0.5
+        let lower = thresh - half
+        if level_db <= lower {
+            0.0
+        } else if level_db >= thresh + half {
+            0.0 - (level_db - thresh) * slope
+        } else {
+            let t = level_db - lower
+            0.0 - slope * t * t / (2.0 * knee)
+        }
+    }
+    if std.f64.is_finite(gr) { std.f64.min(gr, 0.0) } else { 0.0 }
 }
 
 @derive(Copy)

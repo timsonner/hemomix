@@ -1,0 +1,176 @@
+namespace hemomix
+
+pub const DUCK_THRESHOLD_DEFAULT_DB: f64 = -24.0
+pub const DUCK_DEPTH_DEFAULT_DB: f64 = 10.0
+pub const DUCK_ATTACK_DEFAULT_MS: f64 = 10.0
+pub const DUCK_RELEASE_DEFAULT_MS: f64 = 200.0
+pub const DUCK_HOLD_DEFAULT_MS: f64 = 250.0
+
+@derive(std.Json, Eq)
+pub struct DuckConfig {
+    pub enabled: bool = false
+    pub threshold_db: f64 = -24.0
+    pub depth_db: f64 = 10.0
+    pub attack_ms: f64 = 10.0
+    pub release_ms: f64 = 200.0
+    pub hold_ms: f64 = 250.0
+    pub sidechain_strip: str = "voice"
+}
+
+pub struct DuckFollow {
+    pub enabled: bool = false
+    threshold_lin: f64 = 0.0
+    depth_db: f64 = 10.0
+    attack_span: u64 = 480
+    release_span: u64 = 9600
+    hold_span: u64 = 12000
+    reduction_db: f64 = 0.0
+    hold_left: u64 = 0
+    attack_taken: u64 = 0
+    release_taken: u64 = 0
+    release_from: f64 = 0.0
+    attacking: bool = false
+    releasing: bool = false
+    pub sidechain_ix: u64 = 0
+    sample_rate: u32 = 48000
+}
+
+pub fn duck_span_samples(ms: f64, sample_rate: u32, allow_zero: bool) -> u64 {
+    let rate = sanitize_sr(sample_rate)
+    let t = if std.f64.is_finite(ms) { std.f64.max(ms, 0.0) } else if allow_zero { 0.0 } else { 1.0 }
+    let n = (t * 0.001 * rate.to_f64() + 0.5).to_u64()
+    if n == 0 {
+        if allow_zero { 0 } else { 1 }
+    } else {
+        n
+    }
+}
+
+pub fn DuckFollow.from_config(cfg: DuckConfig, sample_rate: u32, sidechain_ix: u64) -> DuckFollow {
+    let sr = sanitize_sr(sample_rate)
+    DuckFollow {
+        enabled: cfg.enabled
+        threshold_lin: db_to_lin(cfg.threshold_db)
+        depth_db: cfg.depth_db
+        attack_span: duck_span_samples(cfg.attack_ms, sr, false)
+        release_span: duck_span_samples(cfg.release_ms, sr, false)
+        hold_span: duck_span_samples(cfg.hold_ms, sr, true)
+        sidechain_ix
+        sample_rate: sr
+    }
+}
+
+priv fn DuckFollow.reset_envelope(mut d: DuckFollow) {
+    d.reduction_db = 0.0
+    d.hold_left = 0
+    d.attack_taken = 0
+    d.release_taken = 0
+    d.release_from = 0.0
+    d.attacking = false
+    d.releasing = false
+}
+
+priv fn DuckFollow.pos_from_reduction(d: DuckFollow) -> u64 {
+    if d.depth_db <= 0.0 || d.attack_span == 0 { return 0 }
+    let frac = clamp_f64(d.reduction_db / d.depth_db, 0.0, 1.0)
+    let pos = (frac * d.attack_span.to_f64() + 0.5).to_u64()
+    if pos > d.attack_span { d.attack_span } else { pos }
+}
+
+priv fn DuckFollow.step_attack(mut d: DuckFollow) {
+    if d.depth_db <= 0.0 {
+        d.reduction_db = 0.0
+        d.attack_taken = 0
+        d.attacking = true
+        return
+    }
+    if !d.attacking {
+        d.attacking = true
+        d.attack_taken = d.pos_from_reduction()
+    }
+    if d.attack_taken >= d.attack_span {
+        d.reduction_db = d.depth_db
+        return
+    }
+    d.attack_taken += 1
+    if d.attack_taken >= d.attack_span {
+        d.reduction_db = d.depth_db
+        return
+    }
+    d.reduction_db = d.depth_db * (d.attack_taken.to_f64() / d.attack_span.to_f64())
+}
+
+priv fn DuckFollow.step_release(mut d: DuckFollow) {
+    if d.reduction_db <= 0.0 {
+        d.reduction_db = 0.0
+        d.releasing = false
+        return
+    }
+    if !d.releasing {
+        d.releasing = true
+        d.release_from = d.reduction_db
+        d.release_taken = 0
+    }
+    d.release_taken += 1
+    if d.release_taken >= d.release_span {
+        d.reduction_db = 0.0
+        d.releasing = false
+        return
+    }
+    let remain = 1.0 - (d.release_taken.to_f64() / d.release_span.to_f64())
+    d.reduction_db = d.release_from * remain
+}
+
+pub fn DuckFollow.tick(mut d: DuckFollow, level: f64) -> f64 {
+    if !d.enabled {
+        return 1.0
+    }
+    let open = std.f64.is_finite(level) && level > d.threshold_lin
+    if open {
+        d.hold_left = d.hold_span
+        if d.releasing {
+            d.releasing = false
+            d.attacking = false
+        }
+        d.step_attack()
+    } else if d.hold_left > 0 {
+        d.hold_left -= 1
+        if d.releasing {
+            d.releasing = false
+            d.attacking = false
+        }
+        d.step_attack()
+    } else {
+        d.attacking = false
+        d.step_release()
+    }
+    if d.reduction_db <= 0.0 { 1.0 } else { db_to_lin(0.0 - d.reduction_db) }
+}
+
+pub fn DuckFollow.ducks(d: DuckFollow, ix: u64, exclude: bool) -> bool {
+    if !d.enabled { return false }
+    if ix == d.sidechain_ix { return false }
+    !exclude
+}
+
+pub fn resolve_sidechain(scene: Scene) -> u64 {
+    if scene.strips.len() == 0 { return 0 }
+    let key = std.text.trim(scene.duck.sidechain_strip)
+    if key.is_empty() {
+        for i in 0..scene.strips.len() {
+            if scene.strips[i].name == "voice" { return i }
+        }
+        return 0
+    }
+    let parsed = try { std.num.parse_u64(key)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    if parsed > 0 || key == "0" {
+        if parsed < scene.strips.len() { return parsed }
+    }
+    for i in 0..scene.strips.len() {
+        if scene.strips[i].name == key { return i }
+    }
+    for i in 0..scene.strips.len() {
+        if scene.strips[i].name == "voice" { return i }
+    }
+    0
+}

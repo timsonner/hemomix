@@ -1,0 +1,228 @@
+namespace hemomix
+
+priv fn filter_near(a: f64, b: f64, eps: f64) -> bool {
+    (a - b).abs() <= eps
+}
+
+priv fn filter_dry_scene(strips: u64) -> Scene {
+    let scene = default_scene()
+    scene.master.limiter_enabled = false
+    scene.master.comp.enabled = false
+    scene.strips = []
+    for i in 0..strips {
+        scene.strips.push(default_strip("s${i}"))
+    }
+    scene
+}
+
+priv fn hard_knee(level_db: f64, threshold_db: f64, ratio: f64) -> f64 {
+    let slope = 1.0 - 1.0 / ratio
+    let over = level_db - threshold_db
+    if over <= 0.0 { 0.0 } else { 0.0 - over * slope }
+}
+
+@overflow(wrap)
+priv fn sample_hash(samples: [f64]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for x in samples {
+        let bits = x.to_bits()
+        for b in 0..8 {
+            let byte = (bits >> (b * 8)) & 255
+            h = h ^ byte
+            h = h * 1099511628211
+        }
+    }
+    h
+}
+
+test "knee zero matches the hard knee compressor curve" {
+    let levels: Vec<f64> = [-40.0, -18.0, -12.0, -6.0, 0.0]
+    for level in levels {
+        let got = static_reduction_db(level, -18.0, 4.0, 0.0)
+        let want = hard_knee(level, -18.0, 4.0)
+        assert filter_near(got, want, 1.0e-12)
+    }
+    let soft = static_reduction_db(-18.0, -18.0, 4.0, 12.0)
+    assert soft < 0.0
+}
+
+test "default scene output stays bit identical for a fixed generated input" {
+    let scene = default_scene()
+    let voice = sine_stereo(48000, 4096, 180.0, 0.12)
+    let desktop = sine_stereo(48000, 4096, 440.0, 0.08)
+    let report = mix_inputs(scene, [voice, desktop])?
+    assert report.output.frames() == 4096 + 240
+    assert sample_hash(report.output.samples.view_of()) == 17180523255360913765
+}
+
+test "master high pass attenuates lows and flat master eq is identity" {
+    let low = sine_stereo(48000, 4096, 40.0, 0.4)
+    let dry = mix_inputs(filter_dry_scene(1), [low.clone()])?
+    let scene = filter_dry_scene(1)
+    scene.master.hpf_enabled = true
+    scene.master.hpf_hz = 200.0
+    let wet = mix_inputs(scene, [low])?
+    let dry_m = measure_buffer(dry.output.samples.view_of()[2048..])
+    let wet_m = measure_buffer(wet.output.samples.view_of()[2048..])
+    assert wet_m.rms_lin < dry_m.rms_lin * 0.35
+    let tone = sine_stereo(48000, 2048, 1000.0, 0.2)
+    let flat_scene = filter_dry_scene(1)
+    flat_scene.master.eq_enabled = true
+    let flat = mix_inputs(flat_scene, [tone.clone()])?
+    let plain = mix_inputs(filter_dry_scene(1), [tone])?
+    assert same_samples(flat.output, plain.output)
+}
+
+test "ducking disabled is unity and sidechain rules hold" {
+    let scene = filter_dry_scene(3)
+    scene.strips[0].name = "voice"
+    scene.strips[1].name = "desktop"
+    scene.strips[2].name = "music"
+    scene.strips[2].duck_exclude = true
+    scene.strips[0].pan = -1.0
+    scene.strips[1].pan = 1.0
+    scene.strips[2].pan = 1.0
+    let frames = 480
+    let side = sine_stereo(48000, frames, 200.0, 0.5)
+    let target = sine_stereo(48000, frames, 200.0, 0.25)
+    let kept = sine_stereo(48000, frames, 200.0, 0.125)
+    let off = mix_inputs(scene.clone(), [side.clone(), target.clone(), kept.clone()])?
+    scene.duck.enabled = true
+    scene.duck.threshold_db = -24.0
+    scene.duck.depth_db = 10.0
+    scene.duck.attack_ms = 10.0
+    scene.duck.hold_ms = 250.0
+    scene.duck.release_ms = 200.0
+    scene.duck.sidechain_strip = "voice"
+    let on = mix_inputs(scene, [side, target.clone(), kept.clone()])?
+    let last = frames - 1
+    assert filter_near(on.output.samples[last * 2], off.output.samples[last * 2], 1.0e-9)
+    let ducked = on.output.samples[last * 2 + 1]
+    let dry_target = target.samples[last * 2]
+    let dry_kept = kept.samples[last * 2]
+    let gain = (ducked - dry_kept) / dry_target
+    assert filter_near(gain, db_to_lin(-10.0), 0.02)
+    let quiet_scene = filter_dry_scene(2)
+    quiet_scene.duck.enabled = false
+    let quiet = mix_inputs(quiet_scene, [sine_stereo(48000, 64, 200.0, 0.01), sine_stereo(48000, 64, 200.0, 0.2)])?
+    let plain = mix_inputs(filter_dry_scene(2), [sine_stereo(48000, 64, 200.0, 0.01), sine_stereo(48000, 64, 200.0, 0.2)])?
+    assert same_samples(quiet.output, plain.output)
+}
+
+test "duck hold keeps reduction and release returns to unity" {
+    let follow = DuckFollow.from_config(DuckConfig { enabled: true, threshold_db: -24.0, depth_db: 10.0, attack_ms: 10.0, release_ms: 200.0, hold_ms: 250.0, sidechain_strip: "voice" }, 48000, 0)
+    let g = 1.0
+    for _ in 0..480 {
+        g = follow.tick(0.5)
+    }
+    assert filter_near(g, db_to_lin(-10.0), 1.0e-6)
+    for _ in 0..12000 {
+        g = follow.tick(0.0)
+    }
+    assert filter_near(g, db_to_lin(-10.0), 1.0e-6)
+    g = follow.tick(0.0)
+    assert g > db_to_lin(-10.0)
+    for _ in 0..9599 {
+        g = follow.tick(0.0)
+    }
+    assert filter_near(g, 1.0, 1.0e-6)
+    assert follow.ducks(0, false) == false
+    assert follow.ducks(1, false)
+    assert follow.ducks(2, true) == false
+}
+
+test "nr fft impulse and inverse keep the 960 point scale" {
+    let work = NrFftWork.new()
+    let impulse: Vec<f32> = Vec.filled(960, 0.0)
+    impulse[0] = 1.0
+    let spec = work.real_fft_into(impulse, NrDft.zero())
+    assert filter_near(spec.re[0].to_f64(), 1.0, 1.0e-4)
+    assert filter_near(spec.re[1].to_f64(), 1.0, 1.0e-4)
+    let flat = NrDft.zero()
+    for i in 0..481 {
+        flat.re[i] = 1.0
+    }
+    work.real_ifft_into(flat)
+    let time = work.ifft_buf.clone()
+    assert filter_near(time[0].to_f64(), 960.0, 1.0e-2)
+}
+
+test "nr denoise processes one silent frame" {
+    let dn = NrDenoise.new()
+    let input: Vec<f32> = Vec.filled(480, 0.0)
+    let out = dn.process_frame(input)
+    assert out.len() == 480
+}
+
+test "nr engine builds with one enabled strip" {
+    let scene = default_scene()
+    scene.master.limiter_enabled = false
+    scene.strips[0].nr_enabled = true
+    let engine = MixEngine.from_scene(scene, 48000)
+    assert engine.latency() == 960
+}
+
+test "nr denoise constructs and processes one silent frame" {
+    let dn = NrDenoise.new()
+    let input: Vec<f32> = Vec.filled(480, 0.0)
+    let out = dn.process_frame(input)
+    assert out.len() == 480
+}
+
+test "noise reduction delay and alignment follow the scene flags" {
+    assert nr_delay_samples(48000) == 960
+    let off = MixEngine.from_scene(default_scene(), 48000)
+    assert off.latency() == off.limiter.latency()
+    let scene = default_scene()
+    scene.master.limiter_enabled = false
+    scene.strips[0].nr_enabled = true
+    let engine = MixEngine.from_scene(scene, 48000)
+    assert engine.latency() == 960
+    let ch = NrChannel.from_rate(48000)
+    assert ch.delay == 960
+    let src = sine_stereo(48000, 256, 440.0, 0.2)
+    let bypass_scene = default_scene()
+    bypass_scene.master.limiter_enabled = false
+    let dry = mix_inputs(bypass_scene, [src.clone(), src.clone()])?
+    let bypass = default_scene()
+    bypass.master.limiter_enabled = false
+    bypass.strips[0].nr_enabled = false
+    bypass.strips[1].nr_enabled = false
+    let same = mix_inputs(bypass, [src.clone(), src])?
+    assert same_samples(dry.output, same.output)
+}
+
+test "enabled noise reduction delays a silent partner strip" {
+    let scene = filter_dry_scene(2)
+    scene.strips[0].nr_enabled = true
+    scene.strips[1].nr_enabled = false
+    let rt = NrRuntime.from_scene(scene, 48000)
+    assert rt.latency() == 960
+    rt.align_warm = 0
+    rt.align_gain = 1.0
+    rt.align_target = true
+    for _ in 0..960 {
+        rt.begin_frame()
+        let quiet = rt.tick(1, 0.0, 0.0)
+        assert quiet.0.abs() < 1.0e-9
+        rt.end_frame()
+    }
+    rt.begin_frame()
+    let first = rt.tick(1, 0.5, -0.25)
+    rt.end_frame()
+    assert first.0.abs() < 1.0e-9
+    for _ in 0..959 {
+        rt.begin_frame()
+        let mid = rt.tick(1, 0.0, 0.0)
+        assert mid.0.abs() < 1.0e-9
+        rt.end_frame()
+    }
+    rt.begin_frame()
+    let delayed = rt.tick(1, 0.0, 0.0)
+    rt.end_frame()
+    assert filter_near(delayed.0, 0.5, 1.0e-9)
+    assert filter_near(delayed.1, -0.25, 1.0e-9)
+    let ch = NrChannel.from_rate(48000)
+    let early = ch.push(0.2, 1.0)
+    assert early.1 == false
+}

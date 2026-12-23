@@ -11,10 +11,30 @@ pub struct MixEngine {
     pub scene: Scene
     strips: Vec<Strip> = []
     master_fader: Ramp = Ramp {}
+    master_hpf: StereoBiquad = StereoBiquad {}
+    master_eq_l: Vec<Biquad> = []
+    master_eq_r: Vec<Biquad> = []
     master_comp: Compressor = Compressor {}
     limiter: Limiter = Limiter {}
+    duck: DuckFollow = DuckFollow {}
+    nr: NrRuntime = NrRuntime {}
     meter: Meter = Meter {}
     sample_rate: u32 = 48000
+}
+
+priv fn master_eq_filters(cfg: MasterConfig, sample_rate: u32) -> (Vec<Biquad>, Vec<Biquad>) {
+    let eq_l: Vec<Biquad> = []
+    let eq_r: Vec<Biquad> = []
+    for band in cfg.eq {
+        let filt = if band.enabled {
+            Biquad.peaking(band.freq_hz, band.q, band.gain_db, sample_rate)
+        } else {
+            Biquad.identity()
+        }
+        eq_l.push(filt)
+        eq_r.push(filt)
+    }
+    (eq_l, eq_r)
 }
 
 pub fn MixEngine.from_scene(scene: Scene, sample_rate: u32) -> MixEngine {
@@ -29,12 +49,18 @@ pub fn MixEngine.from_scene(scene: Scene, sample_rate: u32) -> MixEngine {
         strip.set_mute(cfg.mute)
         strips.push(strip)
     }
+    let eqs = master_eq_filters(prepared.master, sr)
     MixEngine {
         scene: prepared.clone()
         strips
         master_fader: Ramp.at(db_to_lin(prepared.master.fader_db))
+        master_hpf: StereoBiquad.highpass(prepared.master.hpf_hz, 0.7071067811865476, sr)
+        master_eq_l: eqs.0
+        master_eq_r: eqs.1
         master_comp: Compressor.from_config(prepared.master.comp, sr)
         limiter: Limiter.from_config(prepared.master.limiter_enabled, prepared.master.limiter_ceiling_db, prepared.master.limiter_lookahead_ms, sr)
+        duck: DuckFollow.from_config(prepared.duck, sr, resolve_sidechain(prepared))
+        nr: NrRuntime.from_scene(prepared, sr)
         meter: Meter.new()
         sample_rate: sr
     }
@@ -50,6 +76,10 @@ pub fn MixEngine.strip_reading(engine: MixEngine, ix: u64) -> MeterReading {
 
 pub fn MixEngine.master_reading(engine: MixEngine) -> MeterReading {
     engine.meter.reading()
+}
+
+pub fn MixEngine.latency(engine: MixEngine) -> u64 {
+    engine.nr.latency() + engine.limiter.latency()
 }
 
 pub fn MixEngine.clear_meters(mut engine: MixEngine) {
@@ -117,18 +147,53 @@ pub fn MixEngine.set_limiter_enabled(mut engine: MixEngine, enabled: bool) {
     engine.limiter = Limiter.from_config(enabled, engine.scene.master.limiter_ceiling_db, engine.scene.master.limiter_lookahead_ms, engine.sample_rate)
 }
 
+pub fn MixEngine.set_compatibility_mode(mut engine: MixEngine, enabled: bool) {
+    engine.scene.compatibility_mode = enabled
+}
+
 pub fn MixEngine.process_frame(mut engine: MixEngine, inputs: [(f64, f64)]) -> (f64, f64) {
+    engine.nr.begin_block()
+    engine.nr.begin_frame()
+    let duck_gain = if engine.duck.enabled {
+        let ix = engine.duck.sidechain_ix
+        let level = if ix < inputs.len() { finite_or_zero(inputs[ix].0).abs() } else { 0.0 }
+        engine.duck.tick(engine.nr.align_level(level))
+    } else {
+        1.0
+    }
     let sum_l = 0.0
     let sum_r = 0.0
     for i in 0..engine.strips.len() {
         let src: (f64, f64) = if i < inputs.len() { inputs[i] } else { (0.0, 0.0) }
-        let out = engine.strips[i].process_frame(src.0, src.1)
-        sum_l = sum_l + out.0
-        sum_r = sum_r + out.1
+        let cleaned = engine.nr.tick(i, src.0, src.1)
+        let processed = engine.strips[i].process_frame(cleaned.0, cleaned.1)
+        let l = processed.0
+        let r = processed.1
+        if duck_gain < 1.0 && engine.duck.ducks(i, engine.strips[i].cfg.duck_exclude) {
+            l = l * duck_gain
+            r = r * duck_gain
+        }
+        engine.strips[i].observe(l, r)
+        sum_l = sum_l + l
+        sum_r = sum_r + r
+    }
+    engine.nr.end_frame()
+    let eqed_l = sum_l
+    let eqed_r = sum_r
+    if engine.scene.master.hpf_enabled {
+        let hp = engine.master_hpf.step(eqed_l, eqed_r)
+        eqed_l = hp.0
+        eqed_r = hp.1
+    }
+    if engine.scene.master.eq_enabled {
+        for i in 0..engine.master_eq_l.len() {
+            eqed_l = engine.master_eq_l[i].step(eqed_l)
+            eqed_r = engine.master_eq_r[i].step(eqed_r)
+        }
     }
     let g = engine.master_fader.tick()
-    let faded_l = sum_l * g
-    let faded_r = sum_r * g
+    let faded_l = eqed_l * g
+    let faded_r = eqed_r * g
     let compressed = engine.master_comp.step(faded_l, faded_r)
     let limited = engine.limiter.step(compressed.0, compressed.1)
     engine.meter.push(limited.0, limited.1)
@@ -157,7 +222,8 @@ pub fn mix_inputs(scene: Scene, inputs: Vec<StereoBuf>) -> MixReport fails { Mix
         prepared.strips.push(default_strip(name))
     }
     let engine = MixEngine.from_scene(prepared, sr)
-    let out_frames = frames + engine.limiter.latency()
+    let latency = engine.latency()
+    let out_frames = frames + latency
     let samples: Vec<f64> = Vec.with_capacity(out_frames * 2)
     for fi in 0..frames {
         let frame_in: Vec<(f64, f64)> = []
@@ -172,7 +238,6 @@ pub fn mix_inputs(scene: Scene, inputs: Vec<StereoBuf>) -> MixReport fails { Mix
         samples.push(mixed.0)
         samples.push(mixed.1)
     }
-    let latency = engine.limiter.latency()
     for _ in 0..latency {
         let mixed = engine.process_frame([])
         samples.push(mixed.0)

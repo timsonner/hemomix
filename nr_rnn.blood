@@ -1,0 +1,261 @@
+namespace hemomix
+
+priv fn nr_i8(b: u8) -> i32 {
+    if b >= 128 { b.to_i32() - 256 } else { b.to_i32() }
+}
+
+priv fn nr_tansig_approx(x: f32, table: Vec<f32>) -> f32 {
+    if !(x < 8.0) { return 1.0 }
+    if !(x > -8.0) { return -1.0 }
+    let sign: f32 = 1.0
+    let ax = x
+    if ax < 0.0 {
+        ax = 0.0 - ax
+        sign = -1.0
+    }
+    let i = std.f32.floor(0.5 + 25.0 * ax)
+    let idx = i.to_u64()
+    ax = ax - 0.04 * i
+    let y0 = if idx < table.len() { table[idx] } else { 1.0 }
+    let dy = 1.0 - y0 * y0
+    let y = y0 + ax * dy * (1.0 - y0 * ax)
+    sign * y
+}
+
+priv fn nr_sigmoid_approx(x: f32, table: Vec<f32>) -> f32 {
+    0.5 + 0.5 * nr_tansig_approx(0.5 * x, table)
+}
+
+priv fn nr_relu(x: f32) -> f32 {
+    if x > 0.0 { x } else { 0.0 }
+}
+
+priv fn nr_activate(kind: u64, x: f32, table: Vec<f32>) -> f32 {
+    match kind {
+        1 => nr_sigmoid_approx(x, table),
+        2 => nr_relu(x),
+        _ => nr_tansig_approx(x, table),
+    }
+}
+
+pub struct NrDense {
+    pub nb_inputs: u64 = 0
+    pub nb_neurons: u64 = 0
+    pub activation: u64 = 0
+    pub weights: Vec<i32> = []
+    pub bias: Vec<i32> = []
+}
+
+pub struct NrGru {
+    pub nb_inputs: u64 = 0
+    pub nb_neurons: u64 = 0
+    pub activation: u64 = 0
+    pub input_weights: Vec<i32> = []
+    pub recurrent_weights: Vec<i32> = []
+    pub bias: Vec<i32> = []
+}
+
+pub struct NrModel {
+    pub input_dense: NrDense = NrDense {}
+    pub vad_gru: NrGru = NrGru {}
+    pub noise_gru: NrGru = NrGru {}
+    pub denoise_gru: NrGru = NrGru {}
+    pub denoise_output: NrDense = NrDense {}
+    pub vad_output: NrDense = NrDense {}
+}
+
+pub struct NrRnnState {
+    pub vad_gru_state: Vec<f32> = []
+    pub noise_gru_state: Vec<f32> = []
+    pub denoise_gru_state: Vec<f32> = []
+    table: Vec<f32> = []
+    dense_out: Vec<f32> = []
+    vad_out: Vec<f32> = []
+    gains: Vec<f32> = []
+    zraw: Vec<f32> = []
+    rraw: Vec<f32> = []
+    hraw: Vec<f32> = []
+    z: Vec<f32> = []
+    r: Vec<f32> = []
+    noise_in: Vec<f32> = []
+    denoise_in: Vec<f32> = []
+}
+
+priv fn nr_take_i8(bytes: Vec<u8>, at: u64, n: u64) -> (Vec<i32>, u64) {
+    let out: Vec<i32> = []
+    let cursor = at
+    for _ in 0..n {
+        if cursor < bytes.len() {
+            out.push(nr_i8(bytes[cursor]))
+            cursor += 1
+        } else {
+            out.push(0)
+        }
+    }
+    (out, cursor)
+}
+
+priv fn nr_read_dense(bytes: Vec<u8>, at: u64) -> (NrDense, u64) {
+    if at + 3 > bytes.len() {
+        return (NrDense {}, at)
+    }
+    let nb_inputs = bytes[at].to_u64()
+    let nb_neurons = bytes[at + 1].to_u64()
+    let activation = bytes[at + 2].to_u64()
+    let w = nr_take_i8(bytes, at + 3, nb_neurons * nb_inputs)
+    let b = nr_take_i8(bytes, w.1, nb_neurons)
+    (NrDense { nb_inputs, nb_neurons, activation, weights: w.0, bias: b.0 }, b.1)
+}
+
+priv fn nr_read_gru(bytes: Vec<u8>, at: u64) -> (NrGru, u64) {
+    if at + 3 > bytes.len() {
+        return (NrGru {}, at)
+    }
+    let nb_inputs = bytes[at].to_u64()
+    let nb_neurons = bytes[at + 1].to_u64()
+    let activation = bytes[at + 2].to_u64()
+    let iw = nr_take_i8(bytes, at + 3, 3 * nb_neurons * nb_inputs)
+    let rw = nr_take_i8(bytes, iw.1, 3 * nb_neurons * nb_neurons)
+    let b = nr_take_i8(bytes, rw.1, 3 * nb_neurons)
+    (NrGru { nb_inputs, nb_neurons, activation, input_weights: iw.0, recurrent_weights: rw.0, bias: b.0 }, b.1)
+}
+
+pub fn nr_load_model() -> NrModel {
+    let bytes = nr_weight_bytes()
+    let d0 = nr_read_dense(bytes, 0)
+    let g0 = nr_read_gru(bytes, d0.1)
+    let g1 = nr_read_gru(bytes, g0.1)
+    let g2 = nr_read_gru(bytes, g1.1)
+    let d1 = nr_read_dense(bytes, g2.1)
+    let d2 = nr_read_dense(bytes, d1.1)
+    NrModel {
+        input_dense: d0.0
+        vad_gru: g0.0
+        noise_gru: g1.0
+        denoise_gru: g2.0
+        denoise_output: d1.0
+        vad_output: d2.0
+    }
+}
+
+pub fn NrRnnState.from_model(model: NrModel) -> NrRnnState {
+    NrRnnState {
+        vad_gru_state: Vec.filled(model.vad_gru.nb_neurons, 0.0)
+        noise_gru_state: Vec.filled(model.noise_gru.nb_neurons, 0.0)
+        denoise_gru_state: Vec.filled(model.denoise_gru.nb_neurons, 0.0)
+        table: nr_tansig_table()
+        dense_out: Vec.filled(model.input_dense.nb_neurons, 0.0)
+        vad_out: Vec.filled(1, 0.0)
+        gains: Vec.filled(model.denoise_output.nb_neurons, 0.0)
+        zraw: Vec.filled(model.denoise_gru.nb_neurons, 0.0)
+        rraw: Vec.filled(model.denoise_gru.nb_neurons, 0.0)
+        hraw: Vec.filled(model.denoise_gru.nb_neurons, 0.0)
+        z: Vec.filled(model.denoise_gru.nb_neurons, 0.0)
+        r: Vec.filled(model.denoise_gru.nb_neurons, 0.0)
+        noise_in: Vec.filled(model.noise_gru.nb_inputs, 0.0)
+        denoise_in: Vec.filled(model.denoise_gru.nb_inputs, 0.0)
+    }
+}
+
+priv fn nr_dense_compute(layer: NrDense, input: Vec<f32>, table: Vec<f32>, move output: Vec<f32>) -> Vec<f32> {
+    for n in 0..layer.nb_neurons {
+        let acc = if n < layer.bias.len() { layer.bias[n].to_f32() } else { 0.0 }
+        for i in 0..layer.nb_inputs {
+            let ix = i * layer.nb_neurons + n
+            let w = if ix < layer.weights.len() { layer.weights[ix].to_f32() } else { 0.0 }
+            let x = if i < input.len() { input[i] } else { 0.0 }
+            acc = acc + w * x
+        }
+        if n < output.len() {
+            output[n] = nr_activate(layer.activation, acc / 256.0, table)
+        }
+    }
+    output
+}
+
+priv fn nr_gru_gate(layer: NrGru, offset: u64, input: Vec<f32>, state: Vec<f32>, move out: Vec<f32>) -> Vec<f32> {
+    let n = layer.nb_neurons
+    let stride = n * 3
+    for neuron in 0..n {
+        let bix = offset + neuron
+        let acc = if bix < layer.bias.len() { layer.bias[bix].to_f32() } else { 0.0 }
+        for i in 0..layer.nb_inputs {
+            let ix = i * stride + offset + neuron
+            let w = if ix < layer.input_weights.len() { layer.input_weights[ix].to_f32() } else { 0.0 }
+            let x = if i < input.len() { input[i] } else { 0.0 }
+            acc = acc + w * x
+        }
+        for i in 0..n {
+            let ix = i * stride + offset + neuron
+            let w = if ix < layer.recurrent_weights.len() { layer.recurrent_weights[ix].to_f32() } else { 0.0 }
+            let x = if i < state.len() { state[i] } else { 0.0 }
+            acc = acc + w * x
+        }
+        if neuron < out.len() {
+            out[neuron] = acc
+        }
+    }
+    out
+}
+
+priv fn NrRnnState.gru_compute(mut st: NrRnnState, layer: NrGru, move state: Vec<f32>, input: Vec<f32>) -> Vec<f32> {
+    let n = layer.nb_neurons
+    st.zraw = nr_gru_gate(layer, 0, input, state, move st.zraw)
+    st.rraw = nr_gru_gate(layer, n, input, state, move st.rraw)
+    for i in 0..n {
+        if i < st.z.len() {
+            st.z[i] = nr_sigmoid_approx(st.zraw[i] / 256.0, st.table)
+        }
+        let s = if i < state.len() { state[i] } else { 0.0 }
+        if i < st.r.len() {
+            st.r[i] = s * nr_sigmoid_approx(st.rraw[i] / 256.0, st.table)
+        }
+    }
+    st.hraw = nr_gru_gate(layer, 2 * n, input, st.r, move st.hraw)
+    for i in 0..n {
+        let h = nr_activate(layer.activation, st.hraw[i] / 256.0, st.table)
+        let s = if i < state.len() { state[i] } else { 0.0 }
+        state[i] = st.z[i] * s + (1.0 - st.z[i]) * h
+    }
+    state
+}
+
+pub fn NrRnnState.compute(mut st: NrRnnState, model: NrModel, input: Vec<f32>) -> (Vec<f32>, f32) {
+    st.dense_out = nr_dense_compute(model.input_dense, input, st.table, move st.dense_out)
+    let vad_state = st.vad_gru_state.clone()
+    st.vad_gru_state = st.gru_compute(model.vad_gru, move vad_state, st.dense_out)
+    st.vad_out = nr_dense_compute(model.vad_output, st.vad_gru_state, st.table, move st.vad_out)
+    let vad = if st.vad_out.len() > 0 { st.vad_out[0] } else { 0.0 }
+    let ni = 0
+    for x in st.dense_out {
+        if ni < st.noise_in.len() { st.noise_in[ni] = x }
+        ni += 1
+    }
+    for x in st.vad_gru_state {
+        if ni < st.noise_in.len() { st.noise_in[ni] = x }
+        ni += 1
+    }
+    for x in input {
+        if ni < st.noise_in.len() { st.noise_in[ni] = x }
+        ni += 1
+    }
+    let noise_state = st.noise_gru_state.clone()
+    st.noise_gru_state = st.gru_compute(model.noise_gru, move noise_state, st.noise_in)
+    let di = 0
+    for x in st.vad_gru_state {
+        if di < st.denoise_in.len() { st.denoise_in[di] = x }
+        di += 1
+    }
+    for x in st.noise_gru_state {
+        if di < st.denoise_in.len() { st.denoise_in[di] = x }
+        di += 1
+    }
+    for x in input {
+        if di < st.denoise_in.len() { st.denoise_in[di] = x }
+        di += 1
+    }
+    let denoise_state = st.denoise_gru_state.clone()
+    st.denoise_gru_state = st.gru_compute(model.denoise_gru, move denoise_state, st.denoise_in)
+    st.gains = nr_dense_compute(model.denoise_output, st.denoise_gru_state, st.table, move st.gains)
+    (st.gains.clone(), vad)
+}

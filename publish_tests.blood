@@ -1,0 +1,60 @@
+namespace hemomix
+
+priv fn dry_pair() -> (Scene, StereoBuf, StereoBuf) {
+    let scene = default_scene()
+    scene.master.limiter_enabled = false
+    let voice = sine_stereo(48000, 2048, 180.0, 0.12)
+    let desktop = sine_stereo(48000, 2048, 440.0, 0.08)
+    (scene, voice, desktop)
+}
+
+test "published nodes include mix mic and plain out in compatibility mode" {
+    let both = published_nodes(true)
+    assert both.len() == 2
+    assert node_prop(both[0], "node.name") == "hemomix.mix-mic"
+    assert node_prop(both[0], "media.class") == "Audio/Source/Virtual"
+    assert node_prop(both[0], "node.virtual") == "true"
+    assert node_prop(both[0], "hemomix.owned") == "true"
+    assert node_prop(both[0], "object.linger") == "false"
+    assert node_prop(both[1], "node.name") == "hemomix.out"
+    assert node_prop(both[1], "media.class") == "Audio/Source"
+    assert node_prop(both[1], "node.virtual") == ""
+    let one = published_nodes(false)
+    assert one.len() == 1
+    assert node_prop(one[0], "node.name") == "hemomix.mix-mic"
+    assert node_prop(one[0], "media.class") == "Audio/Source/Virtual"
+}
+
+test "fan out copies mix samples when compatibility mode is on" {
+    let src = sine_stereo(48000, 256, 440.0, 0.2)
+    let on = fan_out(src.clone(), true)
+    assert on.plain_enabled
+    assert same_samples(on.mix_mic, src)
+    assert same_samples(on.plain_out, src)
+    let off = fan_out(src.clone(), false)
+    assert off.plain_enabled == false
+    assert same_samples(off.mix_mic, src)
+    assert off.plain_out.samples.len() == 0
+}
+
+test "scene json without compatibility_mode loads true and false round trips" {
+    let missing = scene_from_json("{\"name\":\"live\"}")?
+    assert missing.compatibility_mode
+    let scene = default_scene()
+    scene.compatibility_mode = false
+    let back = scene_from_json(scene_to_json(scene))?
+    assert back.compatibility_mode == false
+}
+
+test "mix then fan out matches mix engine samples and limiter latency" {
+    let pair = dry_pair()
+    let report = mix_inputs(pair.0.clone(), [pair.1.clone(), pair.2.clone()])?
+    let published = fan_out(report.output.clone(), true)
+    assert same_samples(published.mix_mic, report.output)
+    assert same_samples(published.plain_out, report.output)
+    let limited = default_scene()
+    let engine = MixEngine.from_scene(limited, 48000)
+    assert engine.latency() == engine.limiter.latency()
+    let limited_report = mix_inputs(limited, [pair.1, pair.2])?
+    assert limited_report.output.frames() == 2048 + engine.latency()
+}

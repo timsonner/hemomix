@@ -1,0 +1,326 @@
+namespace hemomix
+
+pub const NR_RATE: u32 = 48000
+pub const NR_DELAY_AT_48K: u64 = 960
+pub const NR_SCALE: f32 = 32768.0
+pub const NR_HIST: u64 = 8
+pub const NR_MAX_DELAY: u64 = 8192
+pub const NR_ALIGN_CAP: u64 = 7680
+pub const NR_WET_CAP: u64 = 4096
+
+pub fn nr_delay_samples(rate: u32) -> u64 {
+    let sr = sanitize_sr(rate)
+    let num = NR_DELAY_AT_48K * sr.to_u64()
+    let den = NR_RATE.to_u64()
+    let samples = (num + den - 1) / den
+    if samples == 0 { 1 } else { samples }
+}
+
+priv fn nr_lib_delay_samples(rate: u32) -> u64 {
+    let sr = sanitize_sr(rate)
+    let num = NR_FRAME * sr.to_u64()
+    let den = NR_RATE.to_u64()
+    let samples = (num + den - 1) / den
+    if samples == 0 { 1 } else { samples }
+}
+
+pub fn nr_fade_samples(rate: u32) -> u64 {
+    let sr = sanitize_sr(rate)
+    let num = 15 * sr.to_u64()
+    let samples = (num + 999) / 1000
+    if samples == 0 { 1 } else { samples }
+}
+
+pub struct NrChannel {
+    denoise: NrDenoise = NrDenoise {}
+    frame: Vec<f32> = []
+    fill: u64 = 0
+    hist: Vec<f32> = []
+    in_count: u64 = 0
+    next_k: u64 = 0
+    wet: Vec<f32> = []
+    wet_abs: u64 = 0
+    dry: Vec<f32> = []
+    rate: u32 = 48000
+    delay: u64 = 960
+}
+
+pub struct NrChannelPair {
+    left: NrChannel = NrChannel {}
+    right: NrChannel = NrChannel {}
+}
+
+pub struct NrRuntime {
+    enabled: Vec<bool> = []
+    mix: Vec<f64> = []
+    delay: u64 = 960
+    fade: u64 = 720
+    align_gain: f64 = 0.0
+    align_step: f64 = 0.0
+    align_target: bool = false
+    align_warm: u64 = 960
+    align_idx: u64 = 0
+    lines_l: Vec<f64> = []
+    lines_r: Vec<f64> = []
+    det: Vec<f64> = []
+    cap: u64 = 7680
+    slots: u64 = 0
+    sample_rate: u32 = 48000
+    states: Vec<NrChannelPair> = []
+    slot_gain: Vec<f64> = []
+    slot_primed: Vec<bool> = []
+}
+
+pub fn NrChannel.from_rate(rate: u32) -> NrChannel {
+    let sr = sanitize_sr(rate)
+    NrChannel {
+        denoise: NrDenoise.new()
+        frame: Vec.filled(NR_FRAME, 0.0)
+        hist: Vec.filled(NR_HIST, 0.0)
+        wet: Vec.filled(NR_WET_CAP, 0.0)
+        dry: Vec.filled(NR_MAX_DELAY, 0.0)
+        rate: sr
+        delay: nr_delay_samples(sr)
+    }
+}
+
+priv fn NrChannel.prime(mut ch: NrChannel) {
+    for _ in 0..(NR_FRAME * 2) {
+        ch.push_48k(0.0)
+    }
+}
+
+priv fn NrChannel.hist_at(ch: NrChannel, index: u64) -> f32 {
+    if ch.in_count == 0 || index >= ch.in_count { return 0.0 }
+    let newest = ch.in_count - 1
+    if newest - index >= NR_HIST { return 0.0 }
+    ch.hist[index % NR_HIST]
+}
+
+priv fn NrChannel.ready(ch: NrChannel, k: u64, n: u64) -> bool {
+    let pos = k * ch.rate.to_u64()
+    let i0 = pos / NR_RATE.to_u64()
+    let rem = pos % NR_RATE.to_u64()
+    if i0 > n { return false }
+    rem == 0 || i0 < n
+}
+
+priv fn NrChannel.push_48k(mut ch: NrChannel, sample: f32) {
+    let x = if std.f32.is_finite(sample) { sample } else { 0.0 }
+    if ch.fill < ch.frame.len() {
+        ch.frame[ch.fill] = x
+    }
+    ch.fill += 1
+    if ch.fill < NR_FRAME { return }
+    ch.fill = 0
+    let out = ch.denoise.process_frame(ch.frame)
+    for sample_out in out {
+        let y = sample_out / NR_SCALE
+        let index = ch.wet_abs % NR_WET_CAP
+        ch.wet[index] = if std.f32.is_finite(y) { y } else { 0.0 }
+        ch.wet_abs += 1
+    }
+}
+
+priv fn NrChannel.feed(mut ch: NrChannel, n: u64) {
+    while ch.ready(ch.next_k, n) {
+        let pos = ch.next_k * ch.rate.to_u64()
+        let i0 = pos / NR_RATE.to_u64()
+        let rem = pos % NR_RATE.to_u64()
+        let frac = rem.to_f32() / NR_RATE.to_f32()
+        let s0 = ch.hist_at(i0)
+        let s1 = if rem == 0 { s0 } else { ch.hist_at(i0 + 1) }
+        let sample = s0 + (s1 - s0) * frac
+        ch.push_48k(sample * NR_SCALE)
+        ch.next_k += 1
+    }
+}
+
+priv fn NrChannel.wet_at(ch: NrChannel, index: u64) -> f32 {
+    if ch.wet_abs == 0 || index >= ch.wet_abs { return 0.0 }
+    if ch.wet_abs - index > NR_WET_CAP { return 0.0 }
+    ch.wet[index % NR_WET_CAP]
+}
+
+priv fn NrChannel.sample_wet(ch: NrChannel, t: u64) -> f32 {
+    let num = t * NR_RATE.to_u64()
+    let i0 = num / ch.rate.to_u64()
+    let rem = num % ch.rate.to_u64()
+    let frac = rem.to_f32() / ch.rate.to_f32()
+    let a = ch.wet_at(i0)
+    let b = if rem == 0 { a } else { ch.wet_at(i0 + 1) }
+    a + (b - a) * frac
+}
+
+pub fn NrChannel.push(mut ch: NrChannel, sample: f64, mix: f64) -> (f64, bool) {
+    let x = finite_or_zero(sample).to_f32()
+    let n = ch.in_count
+    ch.hist[n % NR_HIST] = x
+    ch.dry[n % NR_MAX_DELAY] = x
+    ch.in_count = n + 1
+    if n == 0 {
+        ch.prime()
+    }
+    ch.feed(n)
+    if n < ch.delay {
+        return (0.0, false)
+    }
+    let t = n - ch.delay
+    let dry = ch.dry[t % NR_MAX_DELAY]
+    let wet = ch.sample_wet(t + nr_lib_delay_samples(ch.rate))
+    let m = clamp_f64(mix, 0.0, 1.0).to_f32()
+    let y = dry * (1.0 - m) + wet * m
+    let out = if std.f32.is_finite(y) { y.to_f64() } else { 0.0 }
+    (out, true)
+}
+
+pub fn NrChannelPair.from_rate(rate: u32) -> NrChannelPair {
+    NrChannelPair {
+        left: NrChannel.from_rate(rate)
+        right: NrChannel.from_rate(rate)
+    }
+}
+
+pub fn NrChannelPair.push(mut pair: NrChannelPair, left: f64, right: f64, mix: f64) -> (f64, f64, bool) {
+    let l = pair.left.push(left, mix)
+    let r = pair.right.push(right, mix)
+    (l.0, r.0, l.1 && r.1)
+}
+
+pub fn NrRuntime.from_scene(scene: Scene, sample_rate: u32) -> NrRuntime {
+    let sr = sanitize_sr(sample_rate)
+    let n = scene.strips.len()
+    let delay = nr_delay_samples(sr)
+    let fade = nr_fade_samples(sr)
+    let cap = NR_ALIGN_CAP
+    let runtime = NrRuntime {
+        delay
+        fade
+        align_step: 1.0 / fade.to_f64()
+        align_warm: delay
+        cap
+        slots: n
+        sample_rate: sr
+        lines_l: Vec.filled(n * cap, 0.0)
+        lines_r: Vec.filled(n * cap, 0.0)
+        det: Vec.filled(cap, 0.0)
+    }
+    for cfg in scene.strips {
+        runtime.enabled.push(cfg.nr_enabled)
+        runtime.mix.push(clamp_f64(cfg.nr_mix, 0.0, 1.0))
+        if cfg.nr_enabled {
+            runtime.states.push(NrChannelPair.from_rate(sr))
+        } else {
+            runtime.states.push(NrChannelPair {})
+        }
+        runtime.slot_gain.push(0.0)
+        runtime.slot_primed.push(false)
+    }
+    runtime
+}
+
+pub fn NrRuntime.latency(rt: NrRuntime) -> u64 {
+    for on in rt.enabled {
+        if on { return rt.delay }
+    }
+    for g in rt.slot_gain {
+        if g > 0.0 { return rt.delay }
+    }
+    0
+}
+
+pub fn NrRuntime.begin_block(mut rt: NrRuntime) {
+    let any = false
+    for i in 0..rt.enabled.len() {
+        if rt.enabled[i] || rt.slot_gain[i] > 0.0 { any = true }
+    }
+    rt.align_target = any
+}
+
+pub fn NrRuntime.begin_frame(mut rt: NrRuntime) {
+    if rt.align_warm > 0 {
+        rt.align_warm -= 1
+        rt.align_gain = 0.0
+        return
+    }
+    if rt.align_target {
+        let next = rt.align_gain + rt.align_step
+        rt.align_gain = if next >= 1.0 { 1.0 } else { next }
+    } else {
+        let next = rt.align_gain - rt.align_step
+        rt.align_gain = if next <= 0.0 { 0.0 } else { next }
+    }
+}
+
+pub fn NrRuntime.end_frame(mut rt: NrRuntime) {
+    let next = rt.align_idx + 1
+    rt.align_idx = if next >= rt.delay { 0 } else { next }
+}
+
+priv fn equal_power(gain: f64) -> (f64, f64) {
+    let g = clamp_f64(gain, 0.0, 1.0)
+    let theta = g * std.f64.HALF_PI
+    (std.f64.cos(theta), std.f64.sin(theta))
+}
+
+pub fn NrRuntime.align_level(mut rt: NrRuntime, level: f64) -> f64 {
+    if rt.delay == 0 || rt.det.len() == 0 { return level }
+    let index = rt.align_idx
+    let old = rt.det[index]
+    rt.det[index] = level
+    if rt.align_gain <= 0.0 {
+        level
+    } else if rt.align_gain >= 1.0 {
+        old
+    } else {
+        level * (1.0 - rt.align_gain) + old * rt.align_gain
+    }
+}
+
+pub fn NrRuntime.tick(mut rt: NrRuntime, slot: u64, left: f64, right: f64) -> (f64, f64) {
+    if slot >= rt.slots {
+        return (left, right)
+    }
+    let index = rt.align_idx
+    let left_at = slot * rt.cap + index
+    let old_l = rt.lines_l[left_at]
+    let old_r = rt.lines_r[slot * rt.cap + index]
+    rt.lines_l[left_at] = left
+    rt.lines_r[slot * rt.cap + index] = right
+    let base_l = left
+    let base_r = right
+    if rt.align_gain >= 1.0 {
+        base_l = old_l
+        base_r = old_r
+    } else if rt.align_gain > 0.0 {
+        let ep = equal_power(rt.align_gain)
+        base_l = finite_or_zero(left * ep.0 + old_l * ep.1)
+        base_r = finite_or_zero(right * ep.0 + old_r * ep.1)
+    }
+    if !rt.enabled[slot] && rt.slot_gain[slot] <= 0.0 {
+        return (base_l, base_r)
+    }
+    let wet = rt.states[slot].push(left, right, rt.mix[slot])
+    if rt.enabled[slot] {
+        if !rt.slot_primed[slot] {
+            if !wet.2 {
+                return (base_l, base_r)
+            }
+            rt.slot_primed[slot] = true
+        }
+        let next = rt.slot_gain[slot] + rt.align_step
+        rt.slot_gain[slot] = if next >= 1.0 { 1.0 } else { next }
+    } else {
+        let next = rt.slot_gain[slot] - rt.align_step
+        rt.slot_gain[slot] = if next <= 0.0 { 0.0 } else { next }
+        if rt.slot_gain[slot] <= 0.0 {
+            rt.slot_primed[slot] = false
+            return (base_l, base_r)
+        }
+    }
+    if rt.slot_gain[slot] >= 1.0 {
+        return (wet.0, wet.1)
+    }
+    let ep = equal_power(rt.slot_gain[slot])
+    (finite_or_zero(base_l * ep.0 + wet.0 * ep.1), finite_or_zero(base_r * ep.0 + wet.1 * ep.1))
+}

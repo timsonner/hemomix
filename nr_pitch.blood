@@ -1,0 +1,352 @@
+namespace hemomix
+
+pub struct NrPitchFinder {
+    last_period: u64 = 0
+    last_gain: f32 = 0.0
+    pitch_buf: Vec<f32> = []
+    scratch: Vec<f32> = []
+    scratch2: Vec<f32> = []
+    scratch3: Vec<f32> = []
+    x_lp: Vec<f32> = []
+    y_buf: Vec<f32> = []
+    xcorr2: Vec<f32> = []
+    xcorr4: Vec<f32> = []
+    yy_lookup: Vec<f32> = []
+    ac5: Vec<f32> = []
+    head: Vec<f32> = []
+}
+
+pub fn NrPitchFinder.new() -> NrPitchFinder {
+    NrPitchFinder {
+        pitch_buf: Vec.filled(NR_PITCH_BUF / 2, 0.0)
+        scratch: Vec.filled(NR_PITCH_MAX + 1, 0.0)
+        scratch2: Vec.filled(NR_PITCH_FRAME / 4, 0.0)
+        scratch3: Vec.filled((NR_PITCH_MAX - 3 * NR_PITCH_MIN) / 2, 0.0)
+        x_lp: Vec.filled(NR_PITCH_BUF / 2 - NR_PITCH_MAX / 2, 0.0)
+        y_buf: Vec.filled(NR_PITCH_BUF / 2, 0.0)
+        xcorr2: Vec.filled((NR_PITCH_MAX - 3 * NR_PITCH_MIN) / 2, 0.0)
+        xcorr4: Vec.filled((NR_PITCH_MAX - 3 * NR_PITCH_MIN) / 4, 0.0)
+        yy_lookup: Vec.filled(NR_PITCH_MAX / 2 + 1, 0.0)
+        ac5: Vec.filled(5, 0.0)
+        head: Vec.filled(NR_PITCH_BUF / 2, 0.0)
+    }
+}
+
+priv fn nr_inner_prod(xs: Vec<f32>, xoff: u64, ys: Vec<f32>, yoff: u64, n: u64) -> f32 {
+    let sum = 0.0
+    let xlen = xs.len()
+    let ylen = ys.len()
+    for i in 0..n {
+        let x = if xoff + i < xlen { xs[xoff + i] } else { 0.0 }
+        let y = if yoff + i < ylen { ys[yoff + i] } else { 0.0 }
+        sum = sum + x * y
+    }
+    sum
+}
+
+priv fn nr_pitch_xcorr(xs: Vec<f32>, ys: Vec<f32>, move xcorr: Vec<f32>) -> Vec<f32> {
+    let n = xs.len()
+    for i in 0..xcorr.len() {
+        xcorr[i] = nr_inner_prod(xs, 0, ys, i, n)
+    }
+    xcorr
+}
+
+priv fn nr_find_best_pitch(xcorr: Vec<f32>, ys: Vec<f32>, len: u64) -> (u64, u64) {
+    let best_num: f32 = -1.0
+    let second_best_num: f32 = -1.0
+    let best_den: f32 = 0.0
+    let second_best_den: f32 = 0.0
+    let best_pitch: u64 = 0
+    let second_best_pitch: u64 = 1
+    let y_sq_norm = 1.0
+    for i in 0..len {
+        let y = if i < ys.len() { ys[i] } else { 0.0 }
+        y_sq_norm = y_sq_norm + y * y
+    }
+    for i in 0..xcorr.len() {
+        let corr = xcorr[i]
+        if corr > 0.0 {
+            let num = corr * corr
+            if num * second_best_den > second_best_num * y_sq_norm {
+                if num * best_den > best_num * y_sq_norm {
+                    second_best_num = best_num
+                    second_best_den = best_den
+                    second_best_pitch = best_pitch
+                    best_num = num
+                    best_den = y_sq_norm
+                    best_pitch = i
+                } else {
+                    second_best_num = num
+                    second_best_den = y_sq_norm
+                    second_best_pitch = i
+                }
+            }
+        }
+        let add = if i + len < ys.len() { ys[i + len] } else { 0.0 }
+        let sub = if i < ys.len() { ys[i] } else { 0.0 }
+        y_sq_norm = y_sq_norm + add * add - sub * sub
+        if y_sq_norm < 1.0 { y_sq_norm = 1.0 }
+    }
+    (best_pitch, second_best_pitch)
+}
+
+priv fn nr_lpc(move lpc: Vec<f32>, ac: Vec<f32>) -> Vec<f32> {
+    let p = lpc.len()
+    for i in 0..p { lpc[i] = 0.0 }
+    if ac.len() == 0 || ac[0] == 0.0 { return lpc }
+    let error = ac[0]
+    for i in 0..p {
+        let rr = 0.0
+        for j in 0..i {
+            rr = rr + lpc[j] * ac[i - j]
+        }
+        if i + 1 < ac.len() { rr = rr + ac[i + 1] }
+        let r = 0.0 - rr / error
+        lpc[i] = r
+        let half = (i + 1) / 2
+        for j in 0..half {
+            let tmp1 = lpc[j]
+            let tmp2 = lpc[i - 1 - j]
+            lpc[j] = tmp1 + r * tmp2
+            lpc[i - 1 - j] = tmp2 + r * tmp1
+        }
+        error = error - r * r * error
+        if error < 0.001 * ac[0] { return lpc }
+    }
+    lpc
+}
+
+priv fn nr_fir5_in_place(move xs: Vec<f32>, num: Vec<f32>) -> Vec<f32> {
+    let mem0 = 0.0
+    let mem1 = 0.0
+    let mem2 = 0.0
+    let mem3 = 0.0
+    let mem4 = 0.0
+    for i in 0..xs.len() {
+        let x = xs[i]
+        let out = x + num[0] * mem0 + num[1] * mem1 + num[2] * mem2 + num[3] * mem3 + num[4] * mem4
+        mem4 = mem3
+        mem3 = mem2
+        mem2 = mem1
+        mem1 = mem0
+        mem0 = x
+        xs[i] = out
+    }
+    xs
+}
+
+priv fn NrPitchFinder.celt_autocorr(mut pf: NrPitchFinder, x: Vec<f32>) {
+    let n = x.len()
+    let lag = pf.ac5.len() - 1
+    let fast_n = n - lag
+    if pf.head.len() != fast_n {
+        pf.head = Vec.filled(fast_n, 0.0)
+    }
+    for i in 0..fast_n { pf.head[i] = x[i] }
+    pf.ac5 = nr_pitch_xcorr(pf.head, x, move pf.ac5)
+    for k in 0..pf.ac5.len() {
+        let d = 0.0
+        for i in (k + fast_n)..n {
+            d = d + x[i] * x[i - k]
+        }
+        pf.ac5[k] = pf.ac5[k] + d
+    }
+}
+
+priv fn NrPitchFinder.pitch_downsample(mut pf: NrPitchFinder, x: Vec<f32>) {
+    for i in 1..(x.len() / 2) {
+        if i < pf.pitch_buf.len() && 2 * i + 1 < x.len() {
+            pf.pitch_buf[i] = ((x[2 * i - 1] + x[2 * i + 1]) / 2.0 + x[2 * i]) / 2.0
+        }
+    }
+    if pf.pitch_buf.len() > 0 && x.len() > 1 {
+        pf.pitch_buf[0] = (x[1] / 2.0 + x[0]) / 2.0
+    }
+    pf.celt_autocorr(pf.pitch_buf)
+    pf.ac5[0] = pf.ac5[0] * 1.0001
+    for i in 1..5 {
+        pf.ac5[i] = pf.ac5[i] - pf.ac5[i] * (0.008 * i.to_f32()) * (0.008 * i.to_f32())
+    }
+    let lpc_coeffs = nr_lpc(Vec.filled(4, 0.0), pf.ac5)
+    let tmp: f32 = 1.0
+    for i in 0..4 {
+        tmp = tmp * 0.9
+        lpc_coeffs[i] = lpc_coeffs[i] * tmp
+    }
+    let lpc2: Vec<f32> = [
+        lpc_coeffs[0] + 0.8,
+        lpc_coeffs[1] + 0.8 * lpc_coeffs[0],
+        lpc_coeffs[2] + 0.8 * lpc_coeffs[1],
+        lpc_coeffs[3] + 0.8 * lpc_coeffs[2],
+        0.8 * lpc_coeffs[3],
+    ]
+    pf.pitch_buf = nr_fir5_in_place(move pf.pitch_buf, lpc2)
+}
+
+priv fn nr_pitch_gain(xy: f32, xx: f32, yy: f32) -> f32 {
+    xy / std.f32.sqrt(1.0 + xx * yy)
+}
+
+priv fn nr_second_check(k: u64) -> u64 {
+    match k {
+        2 => 3,
+        3 => 2,
+        4 => 3,
+        5 => 2,
+        6 => 5,
+        7 => 2,
+        8 => 3,
+        9 => 2,
+        10 => 3,
+        11 => 2,
+        12 => 5,
+        13 => 2,
+        14 => 3,
+        _ => 2,
+    }
+}
+
+priv fn NrPitchFinder.pitch_search(mut pf: NrPitchFinder) -> u64 {
+    let pitch_buf = move pf.pitch_buf
+    let x_lp = move pf.x_lp
+    let y_buf = move pf.y_buf
+    let start = NR_PITCH_MAX / 2
+    for i in 0..x_lp.len() {
+        x_lp[i] = if start + i < pitch_buf.len() { pitch_buf[start + i] } else { 0.0 }
+    }
+    for i in 0..y_buf.len() {
+        y_buf[i] = if i < pitch_buf.len() { pitch_buf[i] } else { 0.0 }
+    }
+    let len = NR_PITCH_FRAME
+    let max_pitch = NR_PITCH_MAX - 3 * NR_PITCH_MIN
+    let scratch2 = move pf.scratch2
+    let scratch = move pf.scratch
+    for j in 0..(len / 4) {
+        scratch2[j] = if 2 * j < x_lp.len() { x_lp[2 * j] } else { 0.0 }
+    }
+    for j in 0..(len / 4 + max_pitch / 4) {
+        scratch[j] = if 2 * j < y_buf.len() { y_buf[2 * j] } else { 0.0 }
+    }
+    let xcorr4 = nr_pitch_xcorr(scratch2, scratch, move pf.xcorr4)
+    let best4 = nr_find_best_pitch(xcorr4, scratch, len / 4)
+    let xcorr2 = move pf.xcorr2
+    for i in 0..(max_pitch / 2) {
+        xcorr2[i] = 0.0
+        let d1 = if i > 2 * best4.0 { i - 2 * best4.0 } else { 2 * best4.0 - i }
+        let d2 = if i > 2 * best4.1 { i - 2 * best4.1 } else { 2 * best4.1 - i }
+        if d1 > 2 && d2 > 2 { continue }
+        let prod = nr_inner_prod(x_lp, 0, y_buf, i, len / 2)
+        xcorr2[i] = if prod > -1.0 { prod } else { -1.0 }
+    }
+    let best = nr_find_best_pitch(xcorr2, y_buf, len / 2)
+    let best_pitch = best.0
+    let offset: i64 = 0
+    if best_pitch > 0 && best_pitch < (max_pitch / 2) - 1 {
+        let a = xcorr2[best_pitch - 1]
+        let b = xcorr2[best_pitch]
+        let c = xcorr2[best_pitch + 1]
+        if c - a > 0.7 * (b - a) { offset = 1 }
+        else if a - c > 0.7 * (b - c) { offset = -1 }
+    }
+    pf.pitch_buf = move pitch_buf
+    pf.x_lp = move x_lp
+    pf.y_buf = move y_buf
+    pf.scratch2 = move scratch2
+    pf.scratch = move scratch
+    pf.xcorr4 = move xcorr4
+    pf.xcorr2 = move xcorr2
+    let raw = 2 * best_pitch.to_i64() - offset
+    if raw < 0 { 0 } else { raw.to_u64() }
+}
+
+priv fn NrPitchFinder.remove_doubling(mut pf: NrPitchFinder, pitch_idx: u64) -> (u64, f32) {
+    let min_period = NR_PITCH_MIN / 2
+    let max_period = NR_PITCH_MAX / 2
+    let n = NR_PITCH_FRAME / 2
+    let t0 = {
+        let v = pitch_idx / 2
+        if v > max_period - 1 { max_period - 1 } else { v }
+    }
+    let prev_period = pf.last_period / 2
+    let t = t0
+    let xx = nr_inner_prod(pf.pitch_buf, max_period, pf.pitch_buf, max_period, n)
+    let xy = nr_inner_prod(pf.pitch_buf, max_period, pf.pitch_buf, max_period - t0, n)
+    pf.yy_lookup[0] = xx
+    let yy = xx
+    for i in 1..=max_period {
+        let a = if max_period >= i { pf.pitch_buf[max_period - i] } else { 0.0 }
+        let b = if max_period + n >= i { pf.pitch_buf[max_period + n - i] } else { 0.0 }
+        yy = yy + a * a - b * b
+        pf.yy_lookup[i] = if yy > 0.0 { yy } else { 0.0 }
+    }
+    yy = pf.yy_lookup[t0]
+    let best_xy = xy
+    let best_yy = yy
+    let g0 = nr_pitch_gain(xy, xx, yy)
+    let g = g0
+    for k in 2..=15 {
+        let t1 = (2 * t0 + k) / (2 * k)
+        if t1 < min_period { break }
+        let t1b = if k == 2 {
+            if t1 + t0 > max_period { t0 } else { t0 + t1 }
+        } else {
+            (2 * nr_second_check(k) * t0 + k) / (2 * k)
+        }
+        xy = nr_inner_prod(pf.pitch_buf, max_period, pf.pitch_buf, max_period - t1, n)
+        let xy2 = nr_inner_prod(pf.pitch_buf, max_period, pf.pitch_buf, max_period - t1b, n)
+        xy = (xy + xy2) / 2.0
+        let yy1 = if t1 < pf.yy_lookup.len() { pf.yy_lookup[t1] } else { 0.0 }
+        let yy2 = if t1b < pf.yy_lookup.len() { pf.yy_lookup[t1b] } else { 0.0 }
+        yy = (yy1 + yy2) / 2.0
+        let g1 = nr_pitch_gain(xy, xx, yy)
+        let dist = if t1 > prev_period { t1 - prev_period } else { prev_period - t1 }
+        let cont = if dist <= 1 {
+            pf.last_gain
+        } else if dist <= 2 && 5 * k * k < t0 {
+            pf.last_gain / 2.0
+        } else {
+            0.0
+        }
+        let thresh = if t1 < 3 * min_period {
+            let v = 0.85 * g0 - cont
+            if v > 0.4 { v } else { 0.4 }
+        } else if t1 < 2 * min_period {
+            let v = 0.9 * g0 - cont
+            if v > 0.5 { v } else { 0.5 }
+        } else {
+            let v = 0.7 * g0 - cont
+            if v > 0.3 { v } else { 0.3 }
+        }
+        if g1 > thresh {
+            best_xy = xy
+            best_yy = yy
+            t = t1
+            g = g1
+        }
+    }
+    if best_xy < 0.0 { best_xy = 0.0 }
+    let pg = if best_yy <= best_xy { 1.0 } else { best_xy / (best_yy + 1.0) }
+    for k in 0..3 {
+        let lag = if t + k >= 1 { t + k - 1 } else { 0 }
+        pf.xcorr2[k] = nr_inner_prod(pf.pitch_buf, max_period, pf.pitch_buf, max_period - lag, n)
+    }
+    let offset: i64 = 0
+    if pf.xcorr2[2] - pf.xcorr2[0] > 0.7 * (pf.xcorr2[1] - pf.xcorr2[0]) { offset = 1 }
+    else if pf.xcorr2[0] - pf.xcorr2[2] > 0.7 * (pf.xcorr2[1] - pf.xcorr2[2]) { offset = -1 }
+    let pg2 = if pg < g { pg } else { g }
+    let doubled = (2 * t).to_i64()
+    let with_off = doubled + offset
+    let period = if with_off > NR_PITCH_MIN.to_i64() { with_off.to_u64() } else { NR_PITCH_MIN }
+    (period, pg2)
+}
+
+pub fn NrPitchFinder.process(mut pf: NrPitchFinder, input: Vec<f32>) -> u64 {
+    pf.pitch_downsample(input)
+    let pitch_idx = pf.pitch_search()
+    let mapped = if NR_PITCH_MAX >= pitch_idx { NR_PITCH_MAX - pitch_idx } else { 0 }
+    let got = pf.remove_doubling(mapped)
+    pf.last_period = got.0
+    pf.last_gain = got.1
+    got.0
+}

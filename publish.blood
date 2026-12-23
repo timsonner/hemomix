@@ -1,0 +1,35 @@
+namespace hemomix
+
+pub struct PublishedOutputs {
+    pub mix_mic: StereoBuf
+    pub plain_out: StereoBuf
+    pub plain_enabled: bool
+}
+
+pub fn fan_out(mix: StereoBuf, compatibility_mode: bool) -> PublishedOutputs {
+    let mix_mic = mix.clone()
+    if compatibility_mode {
+        PublishedOutputs {
+            mix_mic
+            plain_out: mix.clone()
+            plain_enabled: true
+        }
+    } else {
+        PublishedOutputs {
+            mix_mic
+            plain_out: StereoBuf { sample_rate: mix.sample_rate, samples: [] }
+            plain_enabled: false
+        }
+    }
+}
+
+priv fn same_samples(a: StereoBuf, b: StereoBuf) -> bool {
+    if a.sample_rate != b.sample_rate { return false }
+    if a.samples.len() != b.samples.len() { return false }
+    for i in 0..a.samples.len() {
+        if a.samples[i].to_bits() != b.samples[i].to_bits() {
+            return false
+        }
+    }
+    true
+}

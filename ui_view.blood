@@ -69,6 +69,7 @@ priv fn draw_top(state: MixerUi, mut v: ui.View<Msg>) {
         v.button_styled("reload", "Reload", v.style(style_btn(col_strip(), col_text())), Msg.Reload)
         v.button_styled("lim", badge_label(state.engine.scene.master.limiter_enabled, "Limiter"), v.style(style_badge(state.engine.scene.master.limiter_enabled)), Msg.ToggleLimiter)
         v.button_styled("mcomp", badge_label(state.engine.scene.master.comp.enabled, "Bus Comp"), v.style(style_badge(state.engine.scene.master.comp.enabled)), Msg.ToggleMasterComp)
+        v.button_styled("compat", badge_label(state.engine.scene.compatibility_mode, "Compatibility source"), v.style(style_badge(state.engine.scene.compatibility_mode)), Msg.ToggleCompatibility)
     }
 }
 
