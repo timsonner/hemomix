@@ -2,7 +2,7 @@
 
 This note records a measured spike of `timsonner/hemomix` at `7485dfcd35c5359835ea35ae9008d67486b9d8d4` on a Windows Cloud Agent VM. The compiler under test is Blood 0.0.19 from `anomalyco/blood` tag `v0.0.19` at `2d107f137191b2c89b36998034017627a48fbf34`.
 
-Result: Hemomix check, lint, test, release build, offline WAV mix, and the native mixer window all succeeded on this VM after a Windows Blood 0.0.19 compiler was available. The published Blood 0.0.19 release still has no Windows archive, and this VM cannot follow `docs/windows-bootstrap.md` as written.
+MEASURED: Result: Hemomix check, lint, test, release build, offline WAV mix, and the native mixer window all succeeded on this VM after a Windows Blood 0.0.19 compiler was available. The published Blood 0.0.19 release still has no Windows archive, and this VM cannot follow `docs/windows-bootstrap.md` as written.
 
 ## Environment
 
@@ -76,7 +76,7 @@ MEASURED: rebuilt `blood.exe build --std-store` exited 0 in 14.167 seconds. The 
 
 MEASURED: `Get-ChildItem std -Recurse -Filter *.blood` in the tagged checkout counted 600 files.
 
-The tagged Blood sources rebuilt on this VM with no compiler crash and no linker error.
+MEASURED: The tagged Blood sources rebuilt on this VM with no compiler crash and no linker error.
 
 ## Hemomix commands
 
@@ -108,7 +108,7 @@ MEASURED: `hemomix.exe` is 2364416 bytes. SHA-256 is `60c2643356d6dda2edcd3cee3c
 
 MEASURED: `dumpbin /dependents hemomix.exe` lists `d3d12.dll`, `dxgi.dll`, `DWrite.dll`, `dcomp.dll`, `dwmapi.dll`, `IMM32.dll`, `ole32.dll`, `OLEAUT32.dll`, `USER32.dll`, `KERNEL32.dll`, UCRT api-ms-win-crt DLLs, and `VCRUNTIME140.dll`.
 
-`vendor/ui/win` compiled and linked. No Hemomix source under `vendor/` was changed.
+MEASURED: `vendor/ui/win` compiled and linked. No Hemomix source under `vendor/` was changed.
 
 ## Offline WAV mix smoke test
 
@@ -154,4 +154,4 @@ These items belong to `anomalyco/blood`, not to Hemomix:
 3. `docs/windows-bootstrap.md` still says releases up to `v0.0.18` have no Windows archive. `v0.0.19` also has none.
 4. A Windows-only machine without WSL cannot follow the documented bootstrap, because the first compiler IR must be emitted on Linux, macOS, or WSL2.
 
-No Hemomix compiler bug was found. No `vendor/` workaround was applied.
+MEASURED: No Hemomix compiler bug was found. No `vendor/` workaround was applied.
