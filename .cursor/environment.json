@@ -1,0 +1,4 @@
+{
+  "baseInstall": "bash scripts/dev-env/bootstrap.sh",
+  "install": "blood --version && blood check"
+}
