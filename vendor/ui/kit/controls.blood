@@ -5,12 +5,19 @@ namespace ui.kit
 /// travel with it. Each label must be unique within its row. Empty `labels`, non-finite
 /// widths, and `width <= 4.0` are ignored.
 fn segment_item<Msg>(mut v: ui.View<Msg>, lbl: str, width: f32, selected: bool, theme: ui.tokens.Theme, move msg: Msg) {
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let id = v.scope_id().child(lbl)
+    let item_r = ui.nonneg_f32(kit_radius_in(v, 9.0) - 2.0)
+    let focus_border = kit_focus_border_in(v)
+    let border_w = if focus_border is .Some(_) { kit_focus_border_w_in(v, 0.0) } else { 0.0 }
+    let border: Option<ui.Color> = if border_w > 0.0 { .Some(ui.Color.clear()) } else { .None }
     let item_st = v.style(ui.Style {
-        font: ui.Font.aligned(12.0, 0u8, .Center)
+        font: kit_font_in(v, 12.0, 0u8, .Center)
         focus_for: id
-        radius: 7.0
+        radius: item_r
+        border_w
+        border
+        pressed_border: focus_border
         bg: .Some(ui.Color.clear())
         color: .Some(if selected { t.text } else { t.muted })
     })
@@ -29,15 +36,18 @@ fn segments_shell<Msg>(
     items: |mut ui.View<Msg>, f32| -> (),
 ) {
     if count == 0 || !std.f32.is_finite(width) || width <= 4.0 { return }
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let w = (width - 4.0) / count.to_f32()
-    let st = v.style(ui.Style { radius: 9.0, pad: ui.Insets.xy(2.0, 2.0), bg: .Some(t.bg) })
-    v.stack(key, ui.Box { style: st, w: ui.Sizing.Fixed { pt: width }, h: ui.Sizing.Fixed { pt: 30.0 } }) { mut v =>
+    let shell_r = kit_radius_in(v, 9.0)
+    let choice_r = ui.nonneg_f32(shell_r - 2.0)
+    let h = kit_scaled_height_in(v, 30.0, 34.0)
+    let st = v.style(ui.Style { radius: shell_r, pad: ui.Insets.xy(2.0, 2.0), bg: .Some(t.bg) })
+    v.stack(key, ui.Box { style: st, w: ui.Sizing.Fixed { pt: width }, h: ui.Sizing.Fixed { pt: h } }) { mut v =>
         v.row("rail", ui.Box.fill()) { mut v =>
             v.decorative()
             if choice < count {
                 v.spacer("left", .Fixed { pt: choice.to_f32() * w }, .Fill)
-                let choice_st = v.style(ui.Style { radius: 7.0, transition: .Curve(ui.motion.SNAP.enter), bg: .Some(t.border) })
+                let choice_st = v.style(ui.Style { radius: choice_r, transition: .Curve(ui.motion.SNAP.enter), bg: .Some(t.border) })
                 v.rect("choice", ui.Box { style: choice_st, w: ui.Sizing.Fixed { pt: w }, h: .Fill })
             }
         }
@@ -58,14 +68,18 @@ pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], choice: u64, 
 /// Declares a single-line text field with standard kit chrome. Accepts bare `fn`
 /// pointers as well as inline and capturing closures.
 pub fn field<Msg>(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, theme: ui.tokens.Theme, send: |move ui.FieldChange| -> Msg) {
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let id = v.scope_id().child(key)
     let st = v.style(ui.Style {
-        pad: ui.Insets.xy(10.0, 6.0), radius: 6.0, focus_for: id
+        font: kit_opt_font_in(v, .Left)
+        pad: kit_pad_xy_in(v, 10.0, 6.0)
+        radius: kit_radius_in(v, 6.0)
+        focus_for: id
         bg: .Some(t.bg)
         color: .Some(t.text)
-        border_w: 1.0
+        border_w: kit_border_w_in(v, 1.0)
         border: .Some(t.border)
+        pressed_border: kit_focus_border_in(v)
     })
     v.text_field(key, label, f, .{ style: st }, |move c| send(move c))
 }

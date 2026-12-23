@@ -53,7 +53,7 @@ priv fn progress_bar_fill<Msg>(mut v: ui.View<Msg>, key: str, value: f32, width:
 /// Themed determinate progress bar. `value` is clamped to `[0, 1]` (`NaN` maps to `0`).
 /// Positive finite `width` uses a fixed width; `width <= 0` fills the parent via a 2-column grid.
 pub fn progress_bar<Msg>(mut v: ui.View<Msg>, key: str, value: f32, width: f32, theme: ui.tokens.Theme) {
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let track = t.subtle.with_alpha(0.30)
     let fill = t.accent
     progress_bar_fill(mut v, key, value, width, track, fill)
@@ -69,8 +69,8 @@ pub fn meter<Msg>(mut v: ui.View<Msg>, key: str, value: f32, warn_at: f32, dange
     } else {
         FeedbackTone.Ok
     }
-    let track = kit_theme(theme).subtle.with_alpha(0.30)
-    let fill = kit_status_color(theme, sev)
+    let track = kit_theme_in(v, theme).subtle.with_alpha(0.30)
+    let fill = kit_status_color_in(v, theme, sev)
     progress_bar_fill(mut v, key, clamped, width, track, fill)
 }
 

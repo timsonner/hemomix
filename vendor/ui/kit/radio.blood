@@ -9,13 +9,14 @@ priv const RADIO_GROUP_GAP: f32 = 4.0
 
 /// Single radio option sharing one accessible hit target across its indicator ring and label.
 pub fn radio_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, selected: bool, move msg: Msg, theme: ui.tokens.Theme) {
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let ring = t.subtle.with_alpha(0.80)
     let active = t.accent
     let dot = ui.Color.from_rgb(0xffffff, 1.0)
     let inset = (RADIO_SIZE - RADIO_DOT) * 0.5
     v.stack(key, ui.Box { h: .Fixed { pt: RADIO_ROW_H } }, |mut v| {
         let action_st = v.style(ui.Style {
+            font: kit_opt_font_in(v, .Left)
             pad: ui.Insets { left: RADIO_SIZE + RADIO_GAP, top: 6.0, right: 8.0, bottom: 6.0 }
             bg: .Some(ui.Color.clear())
         })
@@ -30,6 +31,7 @@ pub fn radio_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, selected: bool,
                 bg: .Some(if selected { active } else { ui.Color.clear() })
                 border: if selected { .None } else { .Some(ring) }
                 pad: ui.Insets.all(inset)
+                pressed_border: kit_focus_border_in(v)
                 focus_for: owner
             })
             v.stack("ring", ui.Box { w: .Fixed { pt: RADIO_SIZE }, h: .Fixed { pt: RADIO_SIZE }, style: ring_st }, |mut v| {

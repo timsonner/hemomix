@@ -19,9 +19,9 @@ priv fn tone_symbol(tone: FeedbackTone) -> str {
     }
 }
 
-priv fn feedback_colors(theme: ui.tokens.Theme, tone: FeedbackTone) -> (ui.Color, ui.Color, ui.Color) {
-    let fg = kit_status_color(theme, tone)
-    let surface = kit_theme(theme).surface
+priv fn feedback_colors<Msg>(v: ui.View<Msg>, theme: ui.tokens.Theme, tone: FeedbackTone) -> (ui.Color, ui.Color, ui.Color) {
+    let fg = kit_status_color_in(v, theme, tone)
+    let surface = kit_theme_in(v, theme).surface
     (ui.Color.over_srgb(surface, fg, 0.14), fg.with_alpha(0.45), fg)
 }
 
@@ -34,8 +34,8 @@ pub fn callout<Msg>(
     message: str,
     theme: ui.tokens.Theme,
 ) {
-    let t = kit_theme(theme)
-    let (bg, border, ink) = feedback_colors(theme, tone)
+    let t = kit_theme_in(v, theme)
+    let (bg, border, ink) = feedback_colors(v, theme, tone)
     let root_st = v.style(ui.Style {
         bg: .Some(bg)
         border_w: 1.0
@@ -81,8 +81,8 @@ pub fn toast<Msg>(
     theme: ui.tokens.Theme,
     move on_dismiss: Option<Msg>,
 ) {
-    let t = kit_theme(theme)
-    let (bg, border, ink) = feedback_colors(theme, tone)
+    let t = kit_theme_in(v, theme)
+    let (bg, border, ink) = feedback_colors(v, theme, tone)
     let pending = move on_dismiss
     let root_st = v.style(ui.Style {
         overlay: true
@@ -130,7 +130,7 @@ pub fn empty_state<Msg>(
     theme: ui.tokens.Theme,
     move on_action: Option<Msg>,
 ) {
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let pending = move on_action
     let root_st = v.style(ui.Style { pad: ui.Insets.all(24.0) })
     v.col(key, ui.Box { h: .Fill, style: root_st }, |mut v| {
@@ -190,7 +190,7 @@ pub fn empty_state<Msg>(
 
 /// Renders a decorative, click-through overlay tooltip chip for `text`.
 pub fn tooltip<Msg>(mut v: ui.View<Msg>, key: str, text: str, theme: ui.tokens.Theme) {
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     if text == "" { return }
     let tip_st = v.style(ui.Style {
         overlay: true

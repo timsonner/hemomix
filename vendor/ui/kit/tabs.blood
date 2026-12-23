@@ -22,7 +22,7 @@ pub fn tabs<Msg>(
     pick: |u64| -> Msg,
 ) {
     if labels.len() == 0 { return }
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let active_ink = t.text
     let idle_ink = t.muted
     let indicator = t.accent
@@ -39,7 +39,7 @@ pub fn tabs<Msg>(
                 v.col_ix(i, ui.Box { w: .Hug, h: .Hug }, |mut v| {
                     let owner = v.scope_id().child("tab")
                     let bg = if !underline && selected { active_bg } else { ui.Color.clear() }
-                    let radius: f32 = if underline { 0.0 } else { 6.0 }
+                    let radius: f32 = if underline { 0.0 } else { kit_radius_in(v, 6.0) }
                     let pad = if underline { ui.Insets.xy(12.0, 8.0) } else { ui.Insets.xy(12.0, 6.0) }
                     let (hover_bg, pressed_bg) = kit_button_fill_states(bg, ink)
                     let tab_st = v.style(ui.Style {
@@ -49,7 +49,8 @@ pub fn tabs<Msg>(
                         hover_bg
                         pressed_bg
                         color: .Some(ink)
-                        focus_for: owner
+                        pressed_border: kit_focus_border_in(v)
+                focus_for: owner
                     })
                     v.button_styled("tab", labels[i], tab_st, pick(i))
                     v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")

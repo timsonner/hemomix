@@ -12,7 +12,7 @@ pub enum CheckState { Unchecked, Checked, Indeterminate }
 /// Themed checkbox supporting unchecked, checked, and indeterminate states.
 /// The 16x16 indicator is decorative; the button owns the label, hit target, and a11y state.
 pub fn checkbox<Msg>(mut v: ui.View<Msg>, key: str, label: str, state: CheckState, move msg: Msg, theme: ui.tokens.Theme) {
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let box_on = t.accent
     let box_off = t.bg
     let border = t.subtle.with_alpha(0.80)
@@ -20,9 +20,10 @@ pub fn checkbox<Msg>(mut v: ui.View<Msg>, key: str, label: str, state: CheckStat
     let active = !(state is .Unchecked)
     let checked = state is .Checked
     let mixed = state is .Indeterminate
-    v.stack(key, ui.Box { h: .Fixed { pt: CHECKBOX_ROW_H } }, |mut v| {
+    v.stack(key, ui.Box { h: .Fixed { pt: kit_scaled_height_in(v, CHECKBOX_ROW_H, 34.0) } }, |mut v| {
         let action_id = v.scope_id().child("action")
         let action_st = v.style(ui.Style {
+            font: kit_opt_font_in(v, .Left)
             pad: ui.Insets { left: CHECKBOX_SIZE + CHECKBOX_GAP, top: 6.0, right: 8.0, bottom: 6.0 }
             bg: .Some(ui.Color.clear())
         })
@@ -37,6 +38,7 @@ pub fn checkbox<Msg>(mut v: ui.View<Msg>, key: str, label: str, state: CheckStat
                 border_w: if active { 0.0 } else { 1.5 }
                 bg: .Some(if active { box_on } else { box_off })
                 border: if active { .None } else { .Some(border) }
+                pressed_border: kit_focus_border_in(v)
                 focus_for: action_id
             })
             v.stack("box", ui.Box { style: box_st, w: .Fixed { pt: CHECKBOX_SIZE }, h: .Fixed { pt: CHECKBOX_SIZE } }, |mut v| {

@@ -129,7 +129,7 @@ pub fn popover<Msg: std.Clone>(
         let _ = move on_close
         return
     }
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let border = t.subtle.with_alpha(POPOVER_BORDER_ALPHA)
     let radius = ui.nonneg_f32(config.radius)
     let pad = ui.nonneg_f32(config.pad)
@@ -176,7 +176,7 @@ pub fn popover<Msg: std.Clone>(
                     overlay: true
                     blocks_input: true
                     bg: .Some(t.surface)
-                    border_w: 1.0
+                    border_w: kit_border_w_in(v, 1.0)
                     border: .Some(border)
                     radius
                     corners: if radius > 0.0 { .Rounded } else { .Sharp }

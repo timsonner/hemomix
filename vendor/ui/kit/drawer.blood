@@ -47,7 +47,7 @@ priv fn drawer_panel<Msg>(
     move on_escape: Option<Msg>,
     body: |mut ui.View<Msg>| -> (),
 ) {
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let border = t.subtle.with_alpha(0.35)
     let panel_st = v.style(ui.Style {
         overlay: true
@@ -100,7 +100,7 @@ pub fn drawer<Msg: std.Clone>(
         let _ = move on_close
         return
     }
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let scrim_alpha: f32 = if theme is .Dark { 0.56 } else { 0.36 }
     let scrim_base = if theme is .Dark { t.bg } else { t.text }
     let scrim = scrim_base.with_alpha(scrim_alpha)

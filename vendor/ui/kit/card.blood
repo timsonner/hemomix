@@ -19,7 +19,7 @@ pub enum CardTone {
 }
 
 priv fn card_style<Msg>(mut v: ui.View<Msg>, tone: CardTone, theme: ui.tokens.Theme) -> ui.StyleId {
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     let base = ui.Style.plain()
         .with_radius(CARD_RADIUS)
         .with_corners(.Rounded)
@@ -57,7 +57,7 @@ pub fn card_toned<Msg>(
 
 priv fn card_header<Msg>(mut v: ui.View<Msg>, title: str, subtitle: str, theme: ui.tokens.Theme) {
     if title == "" && subtitle == "" { return }
-    let t = kit_theme(theme)
+    let t = kit_theme_in(v, theme)
     v.col("header", ui.Box { h: .Hug, gap: 2.0 }, |mut v| {
         if title != "" {
             let title_st = v.style(ui.Style.plain().with_font(ui.Font.sized(14.0, ui.FACE_SEMIBOLD)).with_color(t.text))

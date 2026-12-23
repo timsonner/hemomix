@@ -10,6 +10,21 @@ fn kit_theme(theme: ui.tokens.Theme) -> ui.Theme {
 }
 
 @budget(max_heap_allocs: 0)
+fn kit_theme_in<Msg>(v: ui.View<Msg>, theme: ui.tokens.Theme) -> ui.Theme {
+    let base = kit_theme(theme)
+    let .Some(tok) = v.kit_tokens() else { return base }
+    ui.Theme {
+        bg: tok.bg ?? base.bg
+        surface: tok.surface ?? base.surface
+        border: tok.border ?? base.border
+        text: tok.text ?? base.text
+        muted: tok.muted ?? base.muted
+        subtle: tok.subtle ?? base.subtle
+        accent: tok.accent ?? base.accent
+    }
+}
+
+@budget(max_heap_allocs: 0)
 fn kit_status_color(theme: ui.tokens.Theme, kind: FeedbackTone) -> ui.Color {
     let rgb: u32 = match theme {
         ui.tokens.Theme.Dark => match kind {
@@ -28,8 +43,130 @@ fn kit_status_color(theme: ui.tokens.Theme, kind: FeedbackTone) -> ui.Color {
     ui.Color.from_rgb(rgb, 1.0)
 }
 
+@budget(max_heap_allocs: 0)
+fn kit_status_color_in<Msg>(v: ui.View<Msg>, theme: ui.tokens.Theme, kind: FeedbackTone) -> ui.Color {
+    if v.kit_tokens() is .Some(tok) {
+        let over: Option<ui.Color> = match kind {
+            FeedbackTone.Info => tok.info
+            FeedbackTone.Ok => tok.ok
+            FeedbackTone.Warn => tok.warn
+            FeedbackTone.Danger => tok.danger
+        }
+        if over is .Some(c) { return c }
+    }
+    kit_status_color(theme, kind)
+}
+
+@budget(max_heap_allocs: 0)
+fn kit_radius_in<Msg>(v: ui.View<Msg>, default_r: f32) -> f32 {
+    if v.kit_tokens() is .Some(tok) {
+        if tok.radius is .Some(r) { return ui.nonneg_f32(r) }
+    }
+    default_r
+}
+
+@budget(max_heap_allocs: 0)
+fn kit_border_w_in<Msg>(v: ui.View<Msg>, default_w: f32) -> f32 {
+    if v.kit_tokens() is .Some(tok) {
+        if tok.border_w is .Some(w) { return ui.nonneg_f32(w) }
+    }
+    default_w
+}
+
+@budget(max_heap_allocs: 0)
+fn kit_height_in<Msg>(v: ui.View<Msg>, default_h: f32) -> f32 {
+    if v.kit_tokens() is .Some(tok) {
+        if tok.control_height is .Some(h) && std.f32.is_finite(h) && h > 0.0 {
+            return h
+        }
+    }
+    default_h
+}
+
+@budget(max_heap_allocs: 0)
+fn kit_scaled_height_in<Msg>(v: ui.View<Msg>, default_h: f32, base_h: f32) -> f32 {
+    if v.kit_tokens() is .Some(tok) {
+        if tok.control_height is .Some(h) && std.f32.is_finite(h) && h > 0.0 && base_h > 0.0 {
+            let scaled = default_h * (h / base_h)
+            return if scaled < 16.0 { 16.0 } else { scaled }
+        }
+    }
+    default_h
+}
+
+@budget(max_heap_allocs: 0)
+fn kit_pad_xy_in<Msg>(v: ui.View<Msg>, default_x: f32, default_y: f32) -> ui.Insets {
+    let .Some(tok) = v.kit_tokens() else { return ui.Insets.xy(default_x, default_y) }
+    let x = match tok.pad_x {
+        .Some(px) => ui.nonneg_f32(px)
+        .None => default_x
+    }
+    let y = match tok.pad_y {
+        .Some(py) => ui.nonneg_f32(py)
+        .None => default_y
+    }
+    ui.Insets.xy(x, y)
+}
+
+@budget(max_heap_allocs: 0)
+fn kit_font_in<Msg>(v: ui.View<Msg>, default_pt: f32, default_face: u8, align: ui.TextAlign) -> ui.Font {
+    let .Some(tok) = v.kit_tokens() else { return ui.Font.aligned(default_pt, default_face, align) }
+    let pt = match tok.font_size {
+        .Some(s) if std.f32.is_finite(s) && s > 0.0 => s
+        _ => default_pt
+    }
+    let face = tok.font_face ?? default_face
+    ui.Font.aligned(pt, face, align)
+}
+
+@budget(max_heap_allocs: 0)
+fn kit_opt_font_in<Msg>(v: ui.View<Msg>, align: ui.TextAlign) -> ui.Font {
+    let .Some(tok) = v.kit_tokens() else { return ui.Font {} }
+    let has_size = tok.font_size is .Some(s) && std.f32.is_finite(s) && s > 0.0
+    if !has_size && tok.font_face is .None { return ui.Font {} }
+    let pt = match tok.font_size {
+        .Some(s) if std.f32.is_finite(s) && s > 0.0 => s
+        _ => 13.0
+    }
+    let face = tok.font_face ?? ui.FACE_REGULAR
+    ui.Font.aligned(pt, face, align)
+}
+
+@budget(max_heap_allocs: 0)
+fn kit_focus_border_in<Msg>(v: ui.View<Msg>) -> Option<ui.Color> {
+    let .Some(tok) = v.kit_tokens() else { return .None }
+    tok.focus_color
+}
+
+@budget(max_heap_allocs: 0)
+fn kit_focus_border_w_in<Msg>(v: ui.View<Msg>, default_w: f32) -> f32 {
+    if v.kit_tokens() is .Some(tok) {
+        if tok.focus_color is .Some(_) {
+            if tok.focus_border_w is .Some(fw) && std.f32.is_finite(fw) && fw > 0.0 {
+                return fw
+            }
+            if default_w == 0.0 { return 1.5 }
+        }
+    }
+    default_w
+}
+
+@budget(max_heap_allocs: 0)
+fn kit_on_accent_in<Msg>(v: ui.View<Msg>) -> ui.Color {
+    if v.kit_tokens() is .Some(tok) {
+        if tok.on_accent is .Some(c) { return c }
+    }
+    ui.Color.from_rgb(0xffffffu32, 1.0)
+}
+
+@budget(max_heap_allocs: 0)
+fn kit_accent_scoped_in<Msg>(v: ui.View<Msg>) -> bool {
+    if v.kit_tokens() is .Some(tok) { return tok.accent is .Some(_) }
+    false
+}
+
 priv fn divider<Msg>(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing, theme: ui.tokens.Theme) {
-    let line = kit_theme(theme).subtle.with_alpha(0.22)
+    let line = kit_theme_in(v, theme).subtle.with_alpha(0.22)
     let st = v.style(ui.Style.plain().with_bg(line).with_corners(.Sharp))
     v.col(key, ui.Box { w, h, style: st }, |mut v| {
         v.decorative()
@@ -48,7 +185,8 @@ pub fn divider_v<Msg>(mut v: ui.View<Msg>, key: str, theme: ui.tokens.Theme) {
 
 /// Emits a quiet 11.5 pt medium section heading using the muted theme text color.
 pub fn section_heading<Msg>(mut v: ui.View<Msg>, key: str, title: str, theme: ui.tokens.Theme) {
-    let st = v.style(ui.Style.plain().with_font(ui.Font.sized(11.5, ui.FACE_MEDIUM)).with_color(kit_theme(theme).muted))
+    let font = kit_font_in(v, 11.5, ui.FACE_MEDIUM, .Left)
+    let st = v.style(ui.Style.plain().with_font(font).with_color(kit_theme_in(v, theme).muted))
     v.text(key, title, st)
 }
 
@@ -57,7 +195,7 @@ pub fn section_heading<Msg>(mut v: ui.View<Msg>, key: str, title: str, theme: ui
 pub fn card<Msg>(mut v: ui.View<Msg>, key: str, pad: f32, gap: f32, radius: f32, theme: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ()) {
     let r = ui.nonneg_f32(radius)
     let corners: ui.CornerShape = if r > 0.0 { .Rounded } else { .Sharp }
-    let st = v.style(ui.Style.plain().with_bg(kit_theme(theme).surface).with_radius(r).with_corners(corners).with_pad_all(pad))
+    let st = v.style(ui.Style.plain().with_bg(kit_theme_in(v, theme).surface).with_radius(r).with_corners(corners).with_pad_all(pad))
     v.col(key, ui.Box { h: .Hug, gap, style: st }) { mut v =>
         body(mut v)
     }
@@ -66,7 +204,7 @@ pub fn card<Msg>(mut v: ui.View<Msg>, key: str, pad: f32, gap: f32, radius: f32,
 /// Emits a height-filling flat raised vertical panel with sharp corners.
 @inline
 pub fn panel<Msg>(mut v: ui.View<Msg>, key: str, pad: f32, gap: f32, theme: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ()) {
-    let st = v.style(ui.Style.plain().with_bg(kit_theme(theme).surface).with_corners(.Sharp).with_pad_all(pad))
+    let st = v.style(ui.Style.plain().with_bg(kit_theme_in(v, theme).surface).with_corners(.Sharp).with_pad_all(pad))
     v.col(key, ui.Box { h: .Fill, gap, style: st }) { mut v =>
         body(mut v)
     }

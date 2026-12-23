@@ -61,12 +61,12 @@ pub struct ButtonStyle {
     fill: bool = false
 }
 
-priv fn button_colors(theme: ui.tokens.Theme, kind: ButtonKind) -> (ui.Color, ui.Color, ui.Color, f32) {
-    let t = kit_theme(theme)
+priv fn button_colors<Msg>(v: ui.View<Msg>, theme: ui.tokens.Theme, kind: ButtonKind) -> (ui.Color, ui.Color, ui.Color, f32) {
+    let t = kit_theme_in(v, theme)
     match kind {
         ButtonKind.Primary => (
             t.accent,
-            ui.Color.from_rgb(0xffffffu32, 1.0),
+            kit_on_accent_in(v),
             ui.Color.clear(),
             0.0,
         )
@@ -83,7 +83,7 @@ priv fn button_colors(theme: ui.tokens.Theme, kind: ButtonKind) -> (ui.Color, ui
             0.0,
         )
         ButtonKind.Danger => {
-            let c = kit_status_color(theme, .Danger)
+            let c = kit_status_color_in(v, theme, .Danger)
             (
                 ui.Color.over_srgb(t.surface, c, 0.14),
                 c,
@@ -98,21 +98,25 @@ priv fn button_colors(theme: ui.tokens.Theme, kind: ButtonKind) -> (ui.Color, ui
 /// When `spec.disabled` is true, renders a non-interactive styled box marked `ui.DISABLED`
 /// with no message route.
 pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: ButtonStyle, theme: ui.tokens.Theme, move msg: Msg) {
-    let (bg, fg, border, border_w) = button_colors(theme, spec.kind)
+    let (bg, fg, border, raw_border_w) = button_colors(v, theme, spec.kind)
+    let border_w = if raw_border_w > 0.0 { kit_border_w_in(v, raw_border_w) } else { 0.0 }
     let m = spec.size.metrics()
+    let h = kit_scaled_height_in(v, m.h, 32.0)
+    let pad = if spec.size is .Md { kit_pad_xy_in(v, m.pad.left, m.pad.top) } else { m.pad }
+    let radius = if spec.radius == 6.0 { kit_radius_in(v, spec.radius) } else { spec.radius }
     let w: ui.Sizing = if spec.fill { .Fill } else { .Hug }
-    let font = ui.Font.aligned(m.font_pt, ui.FACE_MEDIUM, .Center)
+    let font = kit_font_in(v, m.font_pt, ui.FACE_MEDIUM, .Center)
     if spec.disabled {
         let _ = move msg
         let st = v.style(ui.Style {
             bg: .Some(bg)
             border_w
             border: .Some(border)
-            radius: spec.radius
-            pad: m.pad
+            radius
+            pad
             opacity: DISABLED_OPACITY
         })
-        v.row(key, ui.Box { style: st, w, h: .Fixed { pt: m.h }, align: .Center }, |mut v| {
+        v.row(key, ui.Box { style: st, w, h: .Fixed { pt: h }, align: .Center }, |mut v| {
             v.describe(ui.DISABLED, "")
             let label_st = v.style(ui.Style {
                 font
@@ -130,13 +134,14 @@ pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: ButtonStyle,
         hover_bg
         pressed_bg
         color: .Some(fg)
-        border_w
+        border_w: if border_w > 0.0 { border_w } else if kit_focus_border_in(v) is .Some(_) { kit_focus_border_w_in(v, 0.0) } else { 0.0 }
         border: .Some(border)
-        radius: spec.radius
-        pad: m.pad
+        pressed_border: kit_focus_border_in(v)
+        radius
+        pad
         focus_for: id
     })
-    v.button_box(key, label, w, .Fixed { pt: m.h }, st, move msg)
+    v.button_box(key, label, w, .Fixed { pt: h }, st, move msg)
 }
 
 @inline(always)
@@ -197,7 +202,8 @@ fn kit_button_fill_states(bg: ui.Color, fg: ui.Color) -> (Option<ui.Color>, Opti
 /// Emits a square icon button (`26`, `32`, or `40` pt) whose `"action"` child owns the
 /// hit target, focus ring, and accessible `label`, with a centered decorative symbol overlay.
 pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, symbol: str, size: ButtonSize, kind: ButtonKind, theme: ui.tokens.Theme, move msg: Msg) {
-    let (bg, fg, border, border_w) = button_colors(theme, kind)
+    let (bg, fg, border, raw_border_w) = button_colors(v, theme, kind)
+    let border_w = if raw_border_w > 0.0 { kit_border_w_in(v, raw_border_w) } else { 0.0 }
     let (hover_bg, pressed_bg) = kit_button_fill_states(bg, fg)
     let m = size.metrics()
     let side = m.h
@@ -211,7 +217,8 @@ pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, symbol: str, 
             pressed_bg
             border_w
             border: .Some(border)
-            radius: 6.0
+            pressed_border: kit_focus_border_in(v)
+            radius: kit_radius_in(v, 6.0)
             pad: ui.Insets.zero()
             focus_for: action_id
         })

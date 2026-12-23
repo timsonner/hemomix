@@ -1309,3 +1309,240 @@ pub fn ThemeMemoStamp.capture(
 ) -> Option<ThemeMemoStamp> {
     scope.current_memo_stamp(bank, fonts)
 }
+
+
+// --- KitTokens ---
+
+/// Scoped kit defaults for semantic colors, typography, control sizing, spacing, corner radius,
+/// and focus treatment.
+///
+/// Every field is optional so a window or subtree can supply any subset while leaving unset
+/// slots on the built-in Light and Dark kit defaults. Non-Copy (above the 64-byte
+/// large_copy_struct threshold, matching ui.Theme); borrow or clone.
+@derive(Eq)
+pub struct KitTokens {
+    pub bg: Option<ui.Color> = .None
+    pub surface: Option<ui.Color> = .None
+    pub border: Option<ui.Color> = .None
+    pub text: Option<ui.Color> = .None
+    pub muted: Option<ui.Color> = .None
+    pub subtle: Option<ui.Color> = .None
+    pub accent: Option<ui.Color> = .None
+    pub info: Option<ui.Color> = .None
+    pub ok: Option<ui.Color> = .None
+    pub warn: Option<ui.Color> = .None
+    pub danger: Option<ui.Color> = .None
+    pub focus_color: Option<ui.Color> = .None
+    pub font_face: Option<u8> = .None
+    pub font_size: Option<f32> = .None
+    pub control_height: Option<f32> = .None
+    pub pad_x: Option<f32> = .None
+    pub pad_y: Option<f32> = .None
+    pub radius: Option<f32> = .None
+    pub border_w: Option<f32> = .None
+    pub focus_border_w: Option<f32> = .None
+    pub on_accent: Option<ui.Color> = .None
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn pick_opt_color(base: Option<ui.Color>, over: Option<ui.Color>) -> Option<ui.Color> {
+    if over is .Some(_) { over } else { base }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn pick_opt_u8(base: Option<u8>, over: Option<u8>) -> Option<u8> {
+    if over is .Some(_) { over } else { base }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn pick_opt_f32(base: Option<f32>, over: Option<f32>) -> Option<f32> {
+    if over is .Some(_) { over } else { base }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn unpack_scope_color(
+    s: ThemeScopeStack,
+    bank: ui.tokens.ThemeBank,
+    tok: ui.tokens.TokColor,
+) -> Option<ui.Color> {
+    match s.resolve_color(bank, tok) {
+        .Some(word) => .Some(ui.Color.from_packed_linear_premul(word))
+        .None => .None
+    }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn unpack_scope_dim(
+    s: ThemeScopeStack,
+    bank: ui.tokens.ThemeBank,
+    tok: ui.tokens.TokDim,
+) -> Option<f32> {
+    match s.resolve_dim(bank, tok) {
+        .Some(pt) => .Some(pt.to_f32())
+        .None => .None
+    }
+}
+
+/// Empty kit token override set; every slot falls back to built-in Light or Dark defaults.
+@budget(max_heap_allocs: 0)
+pub fn KitTokens.empty() -> KitTokens {
+    KitTokens {}
+}
+
+/// Merges over on top of base: every .Some slot in over replaces base, and .None inherits base.
+@budget(max_heap_allocs: 0)
+pub fn KitTokens.merge(base: KitTokens, over: KitTokens) -> KitTokens {
+    KitTokens {
+        bg: pick_opt_color(base.bg, over.bg)
+        surface: pick_opt_color(base.surface, over.surface)
+        border: pick_opt_color(base.border, over.border)
+        text: pick_opt_color(base.text, over.text)
+        muted: pick_opt_color(base.muted, over.muted)
+        subtle: pick_opt_color(base.subtle, over.subtle)
+        accent: pick_opt_color(base.accent, over.accent)
+        info: pick_opt_color(base.info, over.info)
+        ok: pick_opt_color(base.ok, over.ok)
+        warn: pick_opt_color(base.warn, over.warn)
+        danger: pick_opt_color(base.danger, over.danger)
+        focus_color: pick_opt_color(base.focus_color, over.focus_color)
+        font_face: pick_opt_u8(base.font_face, over.font_face)
+        font_size: pick_opt_f32(base.font_size, over.font_size)
+        control_height: pick_opt_f32(base.control_height, over.control_height)
+        pad_x: pick_opt_f32(base.pad_x, over.pad_x)
+        pad_y: pick_opt_f32(base.pad_y, over.pad_y)
+        radius: pick_opt_f32(base.radius, over.radius)
+        border_w: pick_opt_f32(base.border_w, over.border_w)
+        focus_border_w: pick_opt_f32(base.focus_border_w, over.focus_border_w)
+        on_accent: pick_opt_color(base.on_accent, over.on_accent)
+    }
+}
+
+/// Resolves the active (theme, surface) frame of scope against bank and fonts into KitTokens
+/// with zero heap allocations. Returns .None when scope is empty or its ThemeId is not in bank.
+@budget(max_heap_allocs: 0)
+pub fn KitTokens.from_theme_scope(
+    scope: ThemeScopeStack,
+    bank: ui.tokens.ThemeBank,
+    fonts: FontRegistry,
+) -> Option<KitTokens> {
+    let .Some(top) = scope.current() else { return .None }
+    let .Some(tbl) = bank.table(top.theme) else { return .None }
+    let face = fonts.resolve(tbl, ui.tokens.FontSlot.Ui)
+    let font_face: Option<u8> = if face.ix <= 255u16 { .Some(face.ix.to_u8()) } else { .None }
+    let axes = tbl.key().unpack()
+    let control_height: Option<f32> = if axes.density == ui.tokens.DENSITY_COMPACT {
+        .Some(28.0)
+    } else if axes.density == ui.tokens.DENSITY_COMFORTABLE {
+        .Some(40.0)
+    } else {
+        .None
+    }
+    .Some(KitTokens {
+        bg: unpack_scope_color(scope, bank, ui.tokens.TOK_SURFACE_BASE)
+        surface: unpack_scope_color(scope, bank, ui.tokens.TOK_SURFACE_RAISED)
+        border: unpack_scope_color(scope, bank, ui.tokens.TOK_BORDER)
+        text: unpack_scope_color(scope, bank, ui.tokens.TOK_INK_TEXT)
+        muted: unpack_scope_color(scope, bank, ui.tokens.TOK_INK_QUIET)
+        subtle: unpack_scope_color(scope, bank, ui.tokens.TOK_INK_FAINT)
+        accent: unpack_scope_color(scope, bank, ui.tokens.TOK_INK_ACCENT)
+        info: unpack_scope_color(scope, bank, ui.tokens.TOK_INK_LINK)
+        ok: unpack_scope_color(scope, bank, ui.tokens.TOK_INK_OK)
+        warn: unpack_scope_color(scope, bank, ui.tokens.TOK_INK_WARN)
+        danger: unpack_scope_color(scope, bank, ui.tokens.TOK_INK_DANGER)
+        focus_color: unpack_scope_color(scope, bank, ui.tokens.TOK_FOCUS)
+        font_face
+        font_size: .None
+        control_height
+        pad_x: unpack_scope_dim(scope, bank, ui.tokens.TOK_DIM_SPACE_SM)
+        pad_y: unpack_scope_dim(scope, bank, ui.tokens.TOK_DIM_SPACE_XS)
+        radius: unpack_scope_dim(scope, bank, ui.tokens.TOK_DIM_RADIUS_MD)
+        border_w: unpack_scope_dim(scope, bank, ui.tokens.TOK_DIM_BORDER_HAIRLINE)
+        focus_border_w: unpack_scope_dim(scope, bank, ui.tokens.TOK_DIM_BORDER_FOCUS)
+    })
+}
+
+/// Overrides the label and icon color drawn on accent fills (Primary buttons) on `t`.
+@budget(max_heap_allocs: 0)
+pub fn KitTokens.with_on_accent(t: KitTokens, color: ui.Color) -> KitTokens {
+    KitTokens { on_accent: .Some(color), ..t.clone() }
+}
+
+/// Applies the seven semantic palette slots from theme onto t.
+@budget(max_heap_allocs: 0)
+pub fn KitTokens.with_theme(t: KitTokens, theme: ui.Theme) -> KitTokens {
+    KitTokens {
+        bg: .Some(theme.bg)
+        surface: .Some(theme.surface)
+        border: .Some(theme.border)
+        text: .Some(theme.text)
+        muted: .Some(theme.muted)
+        subtle: .Some(theme.subtle)
+        accent: .Some(theme.accent)
+        info: t.info
+        ok: t.ok
+        warn: t.warn
+        danger: t.danger
+        focus_color: t.focus_color
+        font_face: t.font_face
+        font_size: t.font_size
+        control_height: t.control_height
+        pad_x: t.pad_x
+        pad_y: t.pad_y
+        radius: t.radius
+        border_w: t.border_w
+        focus_border_w: t.focus_border_w
+    }
+}
+
+/// Overrides the default UI font face slot on t.
+@budget(max_heap_allocs: 0)
+pub fn KitTokens.with_font_face(t: KitTokens, face: u8) -> KitTokens {
+    KitTokens { font_face: .Some(face), ..t.clone() }
+}
+
+/// Overrides the default control font point size on t.
+@budget(max_heap_allocs: 0)
+pub fn KitTokens.with_font_size(t: KitTokens, size_pt: f32) -> KitTokens {
+    KitTokens { font_size: .Some(size_pt), ..t.clone() }
+}
+
+/// Overrides both the default UI font face slot and control point size on t.
+@budget(max_heap_allocs: 0)
+pub fn KitTokens.with_font(t: KitTokens, face: u8, size_pt: f32) -> KitTokens {
+    KitTokens { font_face: .Some(face), font_size: .Some(size_pt), ..t.clone() }
+}
+
+/// Overrides the default control height in points on t.
+@budget(max_heap_allocs: 0)
+pub fn KitTokens.with_control_height(t: KitTokens, height_pt: f32) -> KitTokens {
+    KitTokens { control_height: .Some(height_pt), ..t.clone() }
+}
+
+/// Overrides the default horizontal and vertical control padding in points on t.
+@budget(max_heap_allocs: 0)
+pub fn KitTokens.with_pad(t: KitTokens, pad_x: f32, pad_y: f32) -> KitTokens {
+    KitTokens { pad_x: .Some(pad_x), pad_y: .Some(pad_y), ..t.clone() }
+}
+
+/// Overrides the default control corner radius in points on t.
+@budget(max_heap_allocs: 0)
+pub fn KitTokens.with_radius(t: KitTokens, radius_pt: f32) -> KitTokens {
+    KitTokens { radius: .Some(radius_pt), ..t.clone() }
+}
+
+/// Overrides the default control border width in points on t.
+@budget(max_heap_allocs: 0)
+pub fn KitTokens.with_border_w(t: KitTokens, width_pt: f32) -> KitTokens {
+    KitTokens { border_w: .Some(width_pt), ..t.clone() }
+}
+
+/// Overrides the focus border color and focus border width on t.
+@budget(max_heap_allocs: 0)
+pub fn KitTokens.with_focus(t: KitTokens, color: ui.Color, border_w: f32) -> KitTokens {
+    KitTokens { focus_color: .Some(color), focus_border_w: .Some(border_w), ..t.clone() }
+}

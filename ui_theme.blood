@@ -8,28 +8,54 @@ pub fn rgba(r: u8, g: u8, b: u8, a: f32) -> ui.Color {
     ui.Color.srgb(r, g, b, a)
 }
 
-pub fn col_bg() -> ui.Color { rgb(10, 10, 12) }
-pub fn col_panel() -> ui.Color { rgb(18, 18, 22) }
-pub fn col_strip() -> ui.Color { rgb(24, 24, 30) }
-pub fn col_master() -> ui.Color { rgb(28, 16, 20) }
-pub fn col_line() -> ui.Color { rgb(48, 42, 46) }
-pub fn col_text() -> ui.Color { rgb(236, 232, 230) }
-pub fn col_muted() -> ui.Color { rgb(156, 148, 150) }
-pub fn col_crimson() -> ui.Color { rgb(196, 42, 58) }
-pub fn col_crimson_dim() -> ui.Color { rgb(122, 28, 40) }
-pub fn col_ok() -> ui.Color { rgb(72, 196, 128) }
-pub fn col_warn() -> ui.Color { rgb(232, 176, 64) }
-pub fn col_hot() -> ui.Color { rgb(232, 72, 72) }
-pub fn col_meter_track() -> ui.Color { rgb(12, 12, 16) }
-pub fn col_fader_track() -> ui.Color { rgb(14, 14, 18) }
-pub fn col_thumb() -> ui.Color { rgb(244, 236, 234) }
+pub fn col_bg() -> ui.Color { ui.Color.from_rgb(0x080808u32, 1.0) }
+pub fn col_panel() -> ui.Color { ui.Color.from_rgb(0x141414u32, 1.0) }
+pub fn col_strip() -> ui.Color { ui.Color.from_rgb(0x141414u32, 1.0) }
+pub fn col_master() -> ui.Color { ui.Color.from_rgb(0x141414u32, 1.0) }
+pub fn col_line() -> ui.Color { ui.Color.from_rgb(0x242424u32, 1.0) }
+pub fn col_text() -> ui.Color { ui.Color.from_rgb(0xf5f5f5u32, 1.0) }
+pub fn col_muted() -> ui.Color { ui.Color.from_rgb(0x8f8f8fu32, 1.0) }
+pub fn col_accent() -> ui.Color { ui.Color.from_rgb(0xf2c14eu32, 1.0) }
+pub fn col_selected() -> ui.Color { ui.Color.from_rgb(0x28251bu32, 1.0) }
+pub fn col_ok() -> ui.Color { ui.Color.from_rgb(0x3dcb63u32, 1.0) }
+pub fn col_warn() -> ui.Color { ui.Color.from_rgb(0xf2c14eu32, 1.0) }
+pub fn col_hot() -> ui.Color { ui.Color.from_rgb(0xff4d43u32, 1.0) }
+pub fn col_meter_track() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.0) }
+pub fn col_fader_track() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.0) }
+pub fn col_thumb() -> ui.Color { ui.Color.from_rgb(0xf5f5f5u32, 1.0) }
+pub fn col_fader_muted() -> ui.Color { ui.Color.from_rgb(0x555555u32, 1.0) }
+pub fn col_strip_muted() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.0) }
+
+pub fn console_kit_tokens() -> ui.KitTokens {
+    ui.KitTokens {
+        bg: .Some(ui.Color.from_rgb(0x080808u32, 1.0))
+        surface: .Some(ui.Color.from_rgb(0x141414u32, 1.0))
+        border: .Some(ui.Color.from_rgb(0x333333u32, 1.0))
+        text: .Some(ui.Color.from_rgb(0xf5f5f5u32, 1.0))
+        muted: .Some(ui.Color.from_rgb(0xbbbbbbu32, 1.0))
+        subtle: .Some(ui.Color.from_rgb(0x8f8f8fu32, 1.0))
+        accent: .Some(ui.Color.from_rgb(0xf2c14eu32, 1.0))
+        ok: .Some(ui.Color.from_rgb(0x3dcb63u32, 1.0))
+        warn: .Some(ui.Color.from_rgb(0xff8f3fu32, 1.0))
+        danger: .Some(ui.Color.from_rgb(0xff4d43u32, 1.0))
+        focus_color: .Some(ui.Color.from_rgb(0xf6d27au32, 1.0))
+        focus_border_w: .Some(2.0)
+        radius: .Some(6.0)
+        border_w: .Some(1.0)
+        control_height: .Some(28.0)
+    }.with_on_accent(ui.Color.from_rgb(0x080808u32, 1.0))
+}
+
+pub fn console_toolbar_kit_tokens() -> ui.KitTokens {
+    ui.KitTokens.empty().with_radius(5.0)
+}
 
 pub fn style_fill(bg: ui.Color) -> ui.Style {
     ui.Style.plain().with_bg(bg)
 }
 
 pub fn style_panel(bg: ui.Color) -> ui.Style {
-    ui.Style.plain().with_bg(bg).with_radius(12.0).with_border(1.0, col_line()).with_pad_all(12.0)
+    ui.Style.plain().with_bg(bg).with_radius(6.0).with_border(1.0, col_line()).with_pad_all(12.0)
 }
 
 pub fn style_text(size: f32, face: u8, color: ui.Color) -> ui.Style {
@@ -40,32 +66,8 @@ pub fn style_text_center(size: f32, face: u8, color: ui.Color) -> ui.Style {
     ui.Style.plain().with_font(ui.Font.aligned(size, face, ui.TextAlign.Center)).with_color(color)
 }
 
-pub fn style_btn(bg: ui.Color, fg: ui.Color) -> ui.Style {
-    ui.Style.plain()
-        .with_bg(bg)
-        .with_hover_bg(col_crimson_dim())
-        .with_pressed_bg(col_crimson())
-        .with_color(fg)
-        .with_radius(8.0)
-        .with_border(1.0, col_line())
-        .with_pad_xy(10.0, 6.0)
-        .with_font(ui.Font.sized(12.0, ui.FACE_SEMIBOLD))
-}
-
-pub fn style_badge(on: bool) -> ui.Style {
-    let bg = if on { col_crimson_dim() } else { rgb(32, 32, 38) }
-    let fg = if on { col_text() } else { col_muted() }
-    ui.Style.plain()
-        .with_bg(bg)
-        .with_hover_bg(col_crimson())
-        .with_color(fg)
-        .with_radius(6.0)
-        .with_pad_xy(8.0, 4.0)
-        .with_font(ui.Font.sized(11.0, ui.FACE_SEMIBOLD))
-}
-
 pub fn meter_fill_color(db: f64) -> ui.Color {
-    if !std.f64.is_finite(db) || db < -18.0 { col_ok() }
-    else if db < -6.0 { col_warn() }
+    if !std.f64.is_finite(db) || db < -12.0 { col_ok() }
+    else if db < -3.0 { col_warn() }
     else { col_hot() }
 }

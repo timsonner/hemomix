@@ -1,0 +1,175 @@
+namespace hemomix
+
+priv fn near_rgb(a: ui.Color, rgb: u32) -> bool {
+    let b = ui.Color.from_rgb(rgb, 1.0)
+    (a.r - b.r).abs() < 0.01 && (a.g - b.g).abs() < 0.01 && (a.b - b.b).abs() < 0.01
+}
+
+priv fn shown_style(w: ui.Scene<Msg>, id: ui.Id) -> ui.Style {
+    let .Some(ix) = w.slab.shown.find(id) else {
+        assert false
+        return ui.Style {}
+    }
+    w.slab.shown.style[ix]
+}
+
+priv fn shown_h(w: ui.Scene<Msg>, id: ui.Id) -> f32 {
+    let .Some(ix) = w.slab.shown.find(id) else {
+        assert false
+        return 0.0
+    }
+    w.slab.shown.presented[ix].h
+}
+
+priv fn step_draw(draw: |MixerUi, mut ui.View<Msg>| -> ()) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(512, 1440.0, 900.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = w.step_with(MixerUi.demo(), mut sh, text, draw)
+    w
+}
+
+priv fn draw_selects(state: MixerUi, mut v: ui.View<Msg>) {
+    let _ = state
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+        v.with_kit_tokens(console_kit_tokens()) { mut v =>
+            ui.kit.select(mut v, "sel", "Pick", ["A", "B"], .Some(0), true, .Dark, Msg.Reload, |_| Msg.Reload)
+        }
+        ui.kit.select(mut v, "plain", "Pick", ["A", "B"], .Some(0), true, .Dark, Msg.Reload, |_| Msg.Reload)
+    }
+}
+
+priv fn draw_scoped_contrast(state: MixerUi, mut v: ui.View<Msg>) {
+    let _ = state
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        v.with_kit_tokens(console_kit_tokens()) { mut v =>
+            ui.kit.button(mut v, "primary", "Go", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, Msg.Reload)
+            ui.kit.badge(mut v, "accent", "Live", .Accent, .Dark)
+        }
+    }
+}
+
+priv fn draw_theme_scope_controls(
+    stack: ui.ThemeScopeStack,
+    bank: ui.tokens.ThemeBank,
+    fonts: ui.FontRegistry,
+    mut v: ui.View<Msg>,
+) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        v.with_theme_scope(stack, bank, fonts) { mut v =>
+            ui.kit.button(mut v, "go", "Go", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.Reload)
+            ui.kit.select(mut v, "sel", "Pick", ["A", "B"], .Some(0), false, .Dark, Msg.Reload, |_| Msg.Reload)
+        }
+    }
+}
+
+test "console kit tokens carry the Isocast Console palette" {
+    let tok = console_kit_tokens()
+    assert tok.accent == .Some(ui.Color.from_rgb(0xf2c14eu32, 1.0))
+    assert tok.on_accent == .Some(ui.Color.from_rgb(0x080808u32, 1.0))
+    assert tok.bg == .Some(ui.Color.from_rgb(0x080808u32, 1.0))
+    assert tok.surface == .Some(ui.Color.from_rgb(0x141414u32, 1.0))
+    assert tok.ok == .Some(ui.Color.from_rgb(0x3dcb63u32, 1.0))
+    assert tok.danger == .Some(ui.Color.from_rgb(0xff4d43u32, 1.0))
+    assert tok.focus_color == .Some(ui.Color.from_rgb(0xf6d27au32, 1.0))
+    assert tok.radius == .Some(6.0)
+    assert tok.control_height == .Some(28.0)
+}
+
+test "console scope reaches kit buttons in the mixer window" {
+    let w = step_draw(draw_mixer)
+    let trim = ui.key("root").child("rack").index(0).child("s0-trim").child("s0-trim-dn")
+    let st = shown_style(w, trim)
+    assert st.bg is .Some(bg) && bg == ui.Color.from_rgb(0x141414u32, 1.0)
+    assert st.color is .Some(fg) && fg == ui.Color.from_rgb(0xf5f5f5u32, 1.0)
+    assert st.radius == 6.0
+    let hpf = ui.key("root").child("rack").index(0).child("s0-badges").child("s0-hpf")
+    let primary = shown_style(w, hpf)
+    assert primary.bg is .Some(pbg) && pbg == ui.Color.from_rgb(0xf2c14eu32, 1.0)
+    assert primary.color is .Some(pfg) && pfg == ui.Color.from_rgb(0x080808u32, 1.0)
+}
+
+test "toolbar subtree override merges over the window scope" {
+    let w = step_draw(draw_mixer)
+    let reload = ui.key("root").child("top").child("reload")
+    let st = shown_style(w, reload)
+    assert st.bg is .Some(bg) && bg == ui.Color.from_rgb(0x141414u32, 1.0)
+    assert st.color is .Some(fg) && fg == ui.Color.from_rgb(0xf5f5f5u32, 1.0)
+    assert st.radius == 5.0
+}
+
+test "scoped select popup inherits Console palette" {
+    let w = step_draw(draw_selects)
+    let scoped_menu = shown_style(w, ui.key("root").child("sel").child("menu"))
+    assert scoped_menu.bg is .Some(sbg) && sbg == ui.Color.from_rgb(0x141414u32, 1.0)
+    let scoped_action = shown_style(w, ui.key("root").child("sel").child("trigger").child("action"))
+    assert scoped_action.bg is .Some(abg) && abg == ui.Color.from_rgb(0x080808u32, 1.0)
+    let plain_menu = shown_style(w, ui.key("root").child("plain").child("menu"))
+    assert plain_menu.bg is .Some(pbg) && pbg == ui.Theme.dark().surface
+    let plain_action = shown_style(w, ui.key("root").child("plain").child("trigger").child("action"))
+    assert plain_action.bg is .Some(pabg) && pabg == ui.Theme.dark().bg
+}
+
+test "View.with_theme_scope resolves a Console theme from ThemeScopeStack" {
+    let bank = ui.tokens.ThemeBank.new()
+    let .Some(key) = ui.tokens.ThemeKey.pack(ui.tokens.ThemeAxes {
+        brand: 1
+        scheme: ui.tokens.SCHEME_DARK
+        density: ui.tokens.DENSITY_COMPACT
+    }) else {
+        assert false
+        return
+    }
+    let draft = ui.tokens.ThemeDraft.from_spec(key, ui.tokens.ThemeSpec.dark())
+    assert draft.set_color_rgb(ui.tokens.TOK_SURFACE_RAISED, 0x141414u32)
+    assert draft.set_color_rgb(ui.tokens.TOK_INK_ACCENT, 0xf2c14eu32)
+    let ns: [ui.tokens.TokNs] = []
+    let checks: [ui.tokens.ContrastCheck] = []
+    let id = bank.install(draft, ns, checks)?
+    let stack = ui.ThemeScopeStack.with_root(id, ui.tokens.Surface.Canvas)
+    let fonts = ui.FontRegistry.new()
+    let w = ui.Scene.open<Msg>(256, 1440.0, 900.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = w.step_with(MixerUi.demo(), mut sh, text, |state, mut v| {
+        let _ = state
+        draw_theme_scope_controls(stack, bank, fonts, mut v)
+    })
+    let .Some(resolved) = ui.KitTokens.from_theme_scope(stack, bank, fonts) else {
+        assert false
+        return
+    }
+    assert resolved.surface is .Some(surf) && near_rgb(surf, 0x141414u32)
+    assert resolved.accent is .Some(acc) && near_rgb(acc, 0xf2c14eu32)
+    assert resolved.control_height == .Some(28.0)
+    let btn = shown_style(w, ui.key("root").child("go"))
+    assert btn.bg is .Some(bg) && resolved.surface is .Some(surf2) && bg == surf2
+    let trigger = ui.key("root").child("sel").child("trigger")
+    assert shown_h(w, trigger) == 28.0
+    let empty = ui.ThemeScopeStack.new()
+    let w2 = ui.Scene.open<Msg>(256, 1440.0, 900.0)
+    let sh2 = ui.Window.headless(.Dark)
+    let _ = w2.step_with(MixerUi.demo(), mut sh2, text, |state, mut v| {
+        let _ = state
+        draw_theme_scope_controls(empty, bank, fonts, mut v)
+    })
+    let dark_btn = shown_style(w2, ui.key("root").child("go"))
+    assert dark_btn.bg is .Some(dbg) && dbg == ui.Theme.dark().surface
+    assert shown_h(w2, ui.key("root").child("sel").child("trigger")) == 34.0
+}
+
+test "scoped Primary labels and Accent badges follow Console contrast" {
+    let w = step_draw(draw_scoped_contrast)
+    let primary = shown_style(w, ui.key("root").child("primary"))
+    assert primary.bg is .Some(bg) && bg == ui.Color.from_rgb(0xf2c14eu32, 1.0)
+    assert primary.color is .Some(fg) && fg == ui.Color.from_rgb(0x080808u32, 1.0)
+    let label = shown_style(w, ui.key("root").child("accent").child("label"))
+    assert label.color is .Some(ink) && ink == ui.Color.from_rgb(0xf2c14eu32, 1.0)
+}
+
+test "meter zones follow Console thresholds" {
+    assert meter_fill_color(-13.0) == col_ok()
+    assert meter_fill_color(-12.0) == col_warn()
+    assert meter_fill_color(-3.0) == col_hot()
+    assert meter_fill_color(-2.0) == col_hot()
+}
