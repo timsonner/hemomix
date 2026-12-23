@@ -1,0 +1,1092 @@
+#!/bin/sh
+# tools/kaizen-check - Hemomix repo hygiene gate: fast, deterministic, POSIX sh, zero Python.
+#
+#   tools/kaizen-check              # report; exit 1 on a hard failure
+#   tools/kaizen-check --strict     # also fail on tracked .py files (outside vendor/)
+#   tools/kaizen-check --warn-only  # report everything, always exit 0
+#   tools/kaizen-check --private-leaks-only  # private leak scan only
+#
+# Hard failures (tracked unless noted; vendor/ skipped for upstream Blood std/ui):
+#   1. private paths, hosts, keys, and tokens in tracked and non-ignored untracked text
+#   2. `unsafe` or zero-argument `.copy()` in Hemomix .blood (comments and literals stripped)
+#   3. AppleDouble ._* or scratch/* paths in the git index
+#   4. @deprecated in prod .blood (test manifests excluded)
+#   5. Unicode em dash (U+2014) or en dash (U+2013) in tracked .md, .sh, and .blood
+#
+# Reported always, failing only under --strict:
+#   6. tracked .py files outside vendor/
+set -u
+
+usage() {
+    awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0"
+}
+
+strict=0
+warn_only=0
+leaks_only=0
+for arg in "$@"; do
+    case "$arg" in
+        --strict) strict=1 ;;
+        --private-leaks-only) leaks_only=1 ;;
+        --warn-only) warn_only=1 ;;
+        -h | --help) usage; exit 0 ;;
+        *)
+            printf 'kaizen-check: unknown option %s\n\n' "$arg" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || {
+    printf 'kaizen-check: not inside a git work tree\n' >&2
+    exit 2
+}
+cd "$root" || exit 2
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/kaizen-check.XXXXXX") || exit 2
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+
+fail=0
+failed=0
+reported=0
+
+fail_head() {
+    failed=$((failed + 1))
+    printf '\nFAIL %s\n' "$1"
+    fail=1
+}
+
+report_head() {
+    reported=$((reported + 1))
+    printf '\nnote %s\n' "$1"
+}
+
+show() { # show FILE LIMIT
+    head -n "$2" "$1" | sed 's/^/  /'
+    n=$(wc -l < "$1" | tr -d ' ')
+    if [ "$n" -gt "$2" ]; then
+        printf '  ... and %s more\n' "$((n - $2))"
+    fi
+}
+
+ok() { printf 'ok   %s\n' "$1"; }
+
+git -c core.quotepath=false ls-files > "$tmp/files" || exit 2
+n=$(wc -l < "$tmp/files" | tr -d ' ')
+printf 'kaizen-check: %s tracked files in %s\n' "$n" "$root"
+
+# 1. Private leaks (tracked and non-ignored untracked text files).
+leak_re='/Users/|/home/[A-Za-z0-9._-]+/|BEGIN (RSA )?PRIVATE KEY|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]+'
+leak_re="$leak_re|\\.ts\\.net|ssh-ed25519 |id_ed25519_|\\[name of copyright owner\\]"
+private_leaks="$(git rev-parse --git-common-dir 2>/dev/null)/info/kaizen-private-leaks"
+if [ -f "$private_leaks" ]; then
+    while IFS= read -r pat || [ -n "$pat" ]; do
+        case $pat in '' | '#'*) continue ;; esac
+        leak_re="$leak_re|$pat"
+    done < "$private_leaks"
+fi
+if [ -n "${KAIZEN_PRIVATE_LEAKS:-}" ]; then
+    leak_re="$leak_re|$KAIZEN_PRIVATE_LEAKS"
+fi
+set -- . ':(exclude)vendor/**' ':(exclude)tools/kaizen-check' ':(exclude)tools/kaizen-check-test.sh'
+git grep --untracked -nI -E "$leak_re" -- "$@" \
+    > "$tmp/leaks" || [ "$?" -eq 1 ] || exit 2
+if [ -s "$tmp/leaks" ]; then
+    fail_head "private host/path leak ($(wc -l < "$tmp/leaks" | tr -d ' ') line(s))"
+    show "$tmp/leaks" 20
+    printf '  fix: delete machine-local paths, keys, or tokens from the tree\n'
+else
+    ok "no private host/path leaks"
+fi
+if [ "$leaks_only" = 1 ]; then
+    if [ "$warn_only" = 1 ]; then exit 0; fi
+    exit "$fail"
+fi
+
+# 2. `unsafe` or zero-argument `.copy()` in Hemomix .blood (outside vendor/).
+git -c core.quotepath=false grep -lI -E '\.copy[[:space:]]*\([[:space:]]*\)|unsafe' -- '*.blood' \
+    ':(exclude)vendor/**' ':(exclude)tools/kaizen-check' ':(exclude)tools/kaizen-check-test.sh' \
+    > "$tmp/blood_cand" || [ "$?" -eq 1 ] || exit 2
+: > "$tmp/blood_files"
+if [ -s "$tmp/blood_cand" ]; then
+    LC_ALL=C grep -v '^vendor/' "$tmp/blood_cand" > "$tmp/blood_files" || :
+fi
+cat > "$tmp/blood_strip.awk" <<'AWK'
+function isword(c) { return c ~ /[A-Za-z0-9_]/ }
+function is_ws(c) { return c == " " || c == "\t" || c == "\013" || c == "\014" }
+function arm_cont(seg, i, n, c, d, nl,    k, ch) {
+    if (c == ".") {
+        if (d == ".") return (!nl && (i + 2 > n || substr(seg, i + 2, 1) != ".")) ? 1 : 0
+        if (!nl) return 1
+        k = i + 1
+        while (k <= n && is_ws(substr(seg, k, 1))) k++
+        if (k > n) return 1
+        ch = substr(seg, k, 1)
+        return ((ch >= "A" && ch <= "Z") || ch == "{") ? 0 : 1
+    }
+    if (c == "?" || c == "+" || c == "*" || c == "/" || c == "%" || c == "&" || c == "^" || c == "<" || c == ">") return 1
+    if (c == "=") return (d != ">") ? 1 : 0
+    if (c == "!") return (d == "=") ? 1 : 0
+    if (c == "-") {
+        if (d == ">") return 0
+        return (!nl || i >= n || is_ws(d) || d == "=") ? 1 : 0
+    }
+    if (c == "|") return (!nl || d == "|" || i >= n || is_ws(d) || d == "=") ? 1 : 0
+    if (c == "(" || c == "[") return nl ? 0 : 1
+    if (c == "i" && d == "s" && (i + 2 > n || !isword(substr(seg, i + 2, 1)))) return 1
+    if (c == "e" && substr(seg, i, 4) == "else" && (i + 4 > n || !isword(substr(seg, i + 4, 1)))) return 1
+    if (c == "c" && substr(seg, i, 5) == "catch" && (i + 5 > n || !isword(substr(seg, i + 5, 1)))) {
+        k = i + 5
+        while (k <= n && is_ws(substr(seg, k, 1))) k++
+        return (k <= n && substr(seg, k, 1) == "{") ? 1 : 0
+    }
+    return 0
+}
+function num_end(seg, i, j, n,    k, ch, sg) {
+    k = i
+    while (k < j) {
+        ch = substr(seg, k, 1)
+        if (!((ch >= "0" && ch <= "9") || ch == "_")) break
+        k++
+    }
+    if (k == j && substr(seg, j - 1, 1) != "_" && j + 1 <= n && substr(seg, j, 1) == ".") {
+        ch = substr(seg, j + 1, 1)
+        if (ch >= "0" && ch <= "9") {
+            j += 2
+            while (j <= n) {
+                ch = substr(seg, j, 1)
+                if (!((ch >= "0" && ch <= "9") || ch == "_")) break
+                j++
+            }
+            k = j
+            while (j <= n && isword(substr(seg, j, 1))) j++
+        }
+    }
+    if (k + 1 == j && k > i && substr(seg, k - 1, 1) != "_" && j + 1 <= n) {
+        ch = substr(seg, k, 1)
+        sg = substr(seg, j, 1)
+        if ((ch == "e" || ch == "E") && (sg == "+" || sg == "-")) {
+            ch = substr(seg, j + 1, 1)
+            if (ch >= "0" && ch <= "9") {
+                j += 2
+                while (j <= n && isword(substr(seg, j, 1))) j++
+            }
+        }
+    }
+    return j
+}
+function repeat_hash(cnt,    s, k) {
+    s = "\""
+    for (k = 0; k < cnt; k++) s = s "#"
+    return s
+}
+function skipchar(line, i, n,    ch) {
+    i++
+    while (i <= n) {
+        ch = substr(line, i, 1)
+        if (ch == "\\" && i < n) { i += 2; continue }
+        if (ch == "\047") return i + 1
+        i++
+    }
+    return i
+}
+function is_hdr_kw(w) {
+    return w == "if" || w == "while" || w == "for" || w == "match" || w == "requires" || w == "ensures"
+}
+function is_decl_kw(w) {
+    return w == "struct" || w == "enum" || w == "trait" || w == "service" || w == "impl" || w == "layer"
+}
+function is_decl_mod(w) {
+    return w == "pub" || w == "priv" || w == "shareable" || w == "linear" || w == "copy" || w == "extern"
+}
+function is_bare_ctrl(w) {
+    if (w == "fail") return 2
+    if (w == "return" || w == "break") return 1
+    return 0
+}
+function is_nonval_kw(w) {
+    return w == "fn" \
+        || w == "let" || w == "mut" || w == "try" \
+        || w == "else" || w == "enum" || w == "fail" || w == "loop" || w == "move" || w == "priv" || w == "test" \
+        || w == "break" || w == "const" \
+        || w == "region" || w == "return" || w == "struct" \
+        || w == "namespace"
+}
+function is_pat_nonhead(w, c) {
+    return (c >= "0" && c <= "9") || w == "_" || w == "true" || w == "false"
+}
+function hdr_push(kind) {
+    hsp++
+    h_kind[hsp] = kind; h_nest[hsp] = nest; h_ispat[hsp] = 0
+}
+function hdr_pop_one() {
+    delete h_kind[hsp]; delete h_nest[hsp]; delete h_ispat[hsp]
+    hsp--
+}
+function hdr_clear_nest(hm) {
+    while (hsp > hm && h_nest[hsp] == nest) hdr_pop_one()
+}
+function hdr_remap_nest(hm, from_k, to_k,    k) {
+    for (k = hm + 1; k <= hsp; k++) {
+        if (h_nest[k] == nest && h_kind[k] == from_k) h_kind[k] = to_k
+    }
+}
+function lit_reset(ve,    hm) {
+    prev_decl = 0; prev_prov = 0; prev_catch = 0
+    bare_ctrl = 0; no_if_head = ve ? 1 : 0; last_gt = 0; decl_pos = 0; in_ns = 0; val_end = ve
+    if (in_attr != 3) in_attr = 0
+    hm = (id > 0) ? ihsp[id] : 0
+    if (hsp > hm) {
+        hdr_remap_nest(hm, 8, 2)
+        if (h_nest[hsp] == nest && h_ispat[hsp] != 1) h_ispat[hsp] = 0
+    }
+    if ((hsp <= hm || h_nest[hsp] != nest) && (bk[nest] == 6 || bk[nest] == 7)) bk[nest] = 2
+}
+function nb_pop(min_nest, hm,    pb) {
+    hdr_clear_nest(hm)
+    if (impl_hdr[nest]) { impl_hdr[nest] = 0; impl_cnt-- }
+    pb = bk[nest]
+    if (pb >= 2) mb_cnt--
+    if (nest > min_nest) { delete bk[nest]; delete impl_hdr[nest]; nest-- }
+    else bk[nest] = 0
+    return pb
+}
+function sbuf_clear(    k) {
+    for (k = 1; k <= sbuf_n; k++) {
+        delete sbuf_text[k]; delete sbuf_lno[k]; delete sbuf_raw[k]
+        delete sbuf_sol[k]; delete sbuf_eol[k]
+    }
+    sbuf_n = 0
+}
+function strip_reset(    k) {
+    inblk = 0; qdepth = 0; qsup = 0; qpend = 0; qpend_line = 0; qpend_raw = ""
+    str_mode = ""; raw_delim = ""
+    prev_decl = 0; prev_prov = 0; prev_catch = 0; val_end = 0
+    bare_ctrl = 0; no_if_head = 0; last_gt = 0; bdepth = 0; pdepth = 0; decl_pos = 1; in_attr = 0; in_ns = 0
+    mb_cnt = 0; impl_cnt = 0
+    for (k = 0; k <= nest; k++) { delete bk[k]; delete impl_hdr[k] }
+    nest = 0; bk[0] = 0; impl_hdr[0] = 0
+    for (k = 1; k <= hsp; k++) { delete h_kind[k]; delete h_nest[k]; delete h_ispat[k] }
+    hsp = 0
+    for (k = 1; k <= id; k++) {
+        delete imode[k]; delete ibrace[k]; delete iqdepth[k]
+        delete inest[k]; delete ihsp[k]; delete imbcnt[k]; delete iimplcnt[k]
+        delete ipdecl[k]; delete ipprov[k]; delete ipcatch[k]; delete ivalend[k]
+        delete ibarectrl[k]; delete ilastgt[k]; delete ibdepth[k]; delete ipdepth[k]; delete ideclpos[k]; delete iinattr[k]
+    }
+    id = 0
+    qspec = 0; qspec_id0 = 0; qspec_nest0 = 0; qspec_hsp0 = 0
+    qspec_mbcnt = 0; qspec_implcnt = 0; qspec_qsup = 0
+    qspec_bdepth = 0; qspec_pdepth = 0; qspec_inattr = 0
+    qspec_emit = 0; qspec_line = 0; qspec_raw = ""
+    sbuf_clear()
+    for (k = 1; k <= pend_n; k++) {
+        delete pend_text[k]; delete pend_lno[k]; delete pend_raw[k]
+        delete pend_sol[k]; delete pend_eol[k]
+    }
+    pend_n = 0; pend_q_emit = 0
+}
+function qspec_fail(seg, sbuf_start, i, lno, raw, at_sol, at_eol, pat_ok,    k, was_pspec, hm) {
+    was_pspec = (qspec >= 4) ? 1 : 0
+    for (k = qspec_id0 + 1; k <= id; k++) {
+        delete imode[k]; delete ibrace[k]; delete iqdepth[k]
+        delete inest[k]; delete ihsp[k]; delete imbcnt[k]; delete iimplcnt[k]
+        delete ipdecl[k]; delete ipprov[k]; delete ipcatch[k]; delete ivalend[k]
+        delete ibarectrl[k]; delete ilastgt[k]; delete ibdepth[k]; delete ipdepth[k]; delete ideclpos[k]; delete iinattr[k]
+    }
+    id = qspec_id0
+    for (k = qspec_nest0 + 1; k <= nest; k++) { delete bk[k]; delete impl_hdr[k] }
+    nest = qspec_nest0
+    for (k = qspec_hsp0 + 1; k <= hsp; k++) { delete h_kind[k]; delete h_nest[k]; delete h_ispat[k] }
+    hsp = qspec_hsp0
+    mb_cnt = qspec_mbcnt; impl_cnt = qspec_implcnt; qsup = qspec_qsup
+    bdepth = qspec_bdepth; pdepth = qspec_pdepth; in_attr = qspec_inattr
+    inblk = 0; str_mode = ""; raw_delim = ""; qdepth = 0; qpend = 0
+    prev_decl = 0; prev_prov = 0; prev_catch = 0; val_end = 1
+    bare_ctrl = 0; no_if_head = 0; last_gt = 0; decl_pos = 0; in_ns = 0
+    qspec = 0
+    if (was_pspec) {
+        hm = (id > 0) ? ihsp[id] : 0
+        if (hsp > hm && h_nest[hsp] == nest) h_ispat[hsp] = pat_ok ? 3 : 0
+    }
+    if (lno > 0 && i > sbuf_start) {
+        sbuf_n++
+        sbuf_text[sbuf_n] = substr(seg, sbuf_start, i - sbuf_start)
+        sbuf_lno[sbuf_n] = lno; sbuf_raw[sbuf_n] = raw
+        sbuf_sol[sbuf_n] = (sbuf_start == 1 && at_sol) ? 1 : 0
+        sbuf_eol[sbuf_n] = 0
+    }
+    if (lno > 0 && i <= length(seg)) {
+        pend_n++
+        pend_text[pend_n] = substr(seg, i)
+        pend_lno[pend_n] = lno; pend_raw[pend_n] = raw
+        pend_sol[pend_n] = (i == 1 && at_sol) ? 1 : 0
+        pend_eol[pend_n] = at_eol
+    }
+    for (k = sbuf_n; k >= 1; k--) {
+        pend_n++
+        pend_text[pend_n] = sbuf_text[k]
+        pend_lno[pend_n] = sbuf_lno[k]; pend_raw[pend_n] = sbuf_raw[k]
+        pend_sol[pend_n] = sbuf_sol[k]; pend_eol[pend_n] = sbuf_eol[k]
+    }
+    sbuf_clear()
+    if (qspec_emit) {
+        if (pend_n > 0 && pend_lno[pend_n] == qspec_line) pend_q_emit = 1
+        else strip_emit("quote", qspec_line, qspec_raw)
+    }
+}
+function drain_pend(    s, lno, raw, sol, eol) {
+    while (pend_n > 0) {
+        s = pend_text[pend_n]; lno = pend_lno[pend_n]; raw = pend_raw[pend_n]
+        sol = pend_sol[pend_n]; eol = pend_eol[pend_n]
+        delete pend_text[pend_n]; delete pend_lno[pend_n]; delete pend_raw[pend_n]
+        delete pend_sol[pend_n]; delete pend_eol[pend_n]
+        pend_n--
+        strip_slice(s, lno, raw, sol, eol)
+    }
+}
+function strip_finish() {
+    while (qspec > 0) {
+        qspec_fail("", 1, 1, 0, "", 0, 0, 0)
+        drain_pend()
+    }
+    if (qpend) {
+        qpend = 0
+        if (qdepth == 0 && qsup == 0) strip_emit("quote", qpend_line, qpend_raw)
+    }
+}
+function strip_feed(line, lno, raw,    s) {
+    s = line
+    sub(/\r$/, "", s)
+    strip_slice(s, lno, raw, 1, 1)
+    if (pend_n > 0) drain_pend()
+}
+function push_interp(mode) {
+    id++; imode[id] = mode; ibrace[id] = 1; iqdepth[id] = qdepth
+    nest++; bk[nest] = 0; impl_hdr[nest] = 0
+    inest[id] = nest; ihsp[id] = hsp; imbcnt[id] = mb_cnt; iimplcnt[id] = impl_cnt
+    ipdecl[id] = prev_decl; ipprov[id] = prev_prov; ipcatch[id] = prev_catch; ivalend[id] = val_end
+    ibarectrl[id] = bare_ctrl; ilastgt[id] = last_gt; ibdepth[id] = bdepth; ipdepth[id] = pdepth; ideclpos[id] = decl_pos; iinattr[id] = in_attr
+    mb_cnt = 0; impl_cnt = 0; prev_decl = 0; prev_prov = 0; prev_catch = 0; val_end = 0
+    bare_ctrl = 0; no_if_head = 0; last_gt = 0; bdepth = 0; pdepth = 0; decl_pos = 0; in_attr = 0; in_ns = 0
+    qsup += qdepth; qdepth = 0; str_mode = ""
+}
+function strip_slice(seg, lno, raw, at_sol, at_eol,    n, out, i, c, d, j, k, ws, idx, prev, prev2, prev_ok, emit, min_nest, hmin, top_kind, w, was_decl, was_val, was_gt, was_decl_pos, was_attr, was_ns, was_bare_ctrl, was_no_if, was_ispat, was_prov, was_catch, is_is, pat_pos, hdr_kind, new_bk, did_pop, popped_bk, sbuf_start, pat_ok) {
+    n = length(seg); out = ""; i = 1
+    if (pend_q_emit) { out = "quote"; pend_q_emit = 0 }
+    sbuf_start = (qspec > 0) ? 1 : 0
+    while (i <= n) {
+        emit = (qdepth == 0 && qsup == 0 && qspec == 0)
+        if (str_mode == "raw") {
+            idx = index(substr(seg, i), raw_delim)
+            if (idx == 0) break
+            i = i + idx - 1 + length(raw_delim)
+            str_mode = ""
+            if (qdepth == 0) { val_end = 1; last_gt = 0; bare_ctrl = 0; no_if_head = 1 }
+            if (emit) out = out " "
+            continue
+        }
+        if (str_mode == "block") {
+            if (i == 1 && at_sol) {
+                ws = 1
+                while (ws <= n && (substr(seg, ws, 1) == " " || substr(seg, ws, 1) == "\t")) ws++
+                if (ws + 2 <= n && substr(seg, ws, 3) == "\"\"\"") {
+                    str_mode = ""
+                    i = ws + 3
+                    if (qdepth == 0) { val_end = 1; last_gt = 0; bare_ctrl = 0; no_if_head = 1 }
+                    if (emit) out = out " "
+                    continue
+                }
+                i = ws
+                if (i > n) break
+            }
+            c = substr(seg, i, 1)
+            d = (i < n) ? substr(seg, i + 1, 1) : ""
+            if (c == "\\" && i < n) { i += 2; continue }
+            if (c == "$" && d == "$") { i += 2; continue }
+            if (c == "$" && d == "{") {
+                push_interp("block")
+                if (emit) out = out " "
+                i += 2; continue
+            }
+            i++; continue
+        }
+        if (str_mode == "str") {
+            c = substr(seg, i, 1)
+            d = (i < n) ? substr(seg, i + 1, 1) : ""
+            if (c == "\\" && i < n) { i += 2; continue }
+            if (c == "\"") {
+                str_mode = ""
+                if (qdepth == 0) { val_end = 1; last_gt = 0; bare_ctrl = 0; no_if_head = 1 }
+                if (emit) out = out " "
+                i++; continue
+            }
+            if (c == "$" && d == "$") { i += 2; continue }
+            if (c == "$" && d == "{") {
+                push_interp("str")
+                if (emit) out = out " "
+                i += 2; continue
+            }
+            i++; continue
+        }
+        if (str_mode == "plain") {
+            c = substr(seg, i, 1)
+            if (c == "\\" && i < n) { i += 2; continue }
+            if (c == "\"") {
+                str_mode = ""
+                if (qdepth == 0) { val_end = 1; last_gt = 0; bare_ctrl = 0; no_if_head = 1 }
+                if (emit) out = out " "
+                i++; continue
+            }
+            i++; continue
+        }
+        c = substr(seg, i, 1)
+        d = (i < n) ? substr(seg, i + 1, 1) : ""
+        if (inblk) {
+            if (c == "*" && d == "/") {
+                inblk = 0; i += 2
+                if (emit && !qpend) out = out " "
+                continue
+            }
+            i++; continue
+        }
+        if (c == "/" && d == "/") break
+        if (c == "/" && d == "*") { inblk = 1; i += 2; continue }
+        if (qpend) {
+            if (c == " " || c == "\t" || c == "\013" || c == "\014") { i++; continue }
+            if (c == "{") {
+                qpend = 0; qdepth = 1; val_end = 0; last_gt = 0; bare_ctrl = 0; no_if_head = 0; decl_pos = 0; in_ns = 0
+                if (in_attr != 3) in_attr = 0
+                i++; continue
+            }
+            qpend = 0; prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 1; decl_pos = 0; in_ns = 0
+            if (in_attr != 3) in_attr = 0
+            if (qpend_line != lno) {
+                hmin = (id > 0) ? ihsp[id] : 0
+                top_kind = (hsp > hmin && h_nest[hsp] == nest) ? h_kind[hsp] : 0
+                if (!top_kind && bk[nest] == 3) { bk[nest] = 7; val_end = 0 }
+                if (bdepth == 0 && pdepth == 0 && id == 0 && !impl_hdr[nest] && !top_kind) decl_pos = 1
+            }
+            if (emit) out = out (isword(c) ? "quote " : "quote")
+        }
+        if (qspec == 1) {
+            if (c == " " || c == "\t" || c == "\013" || c == "\014") { i++; continue }
+            if (c == "{") { qspec = 2; qdepth = 1; i++; continue }
+            qspec_fail(seg, sbuf_start, i, lno, raw, at_sol, at_eol, 0)
+            return
+        }
+        if (qspec == 3) {
+            if (c == " " || c == "\t" || c == "\013" || c == "\014") { i++; continue }
+            if (isword(c)) {
+                j = i + 1
+                while (j <= n && isword(substr(seg, j, 1))) j++
+                if (substr(seg, i, j - i) == "is") {
+                    qspec = 0; sbuf_clear()
+                    hmin = (id > 0) ? ihsp[id] : 0
+                    if (hsp > hmin && h_nest[hsp] == nest) {
+                        h_kind[hsp] = 6; h_ispat[hsp] = 0
+                    }
+                    val_end = 1; last_gt = 0; bare_ctrl = 0; no_if_head = 0; decl_pos = 0
+                    if (qspec_emit) out = out " "
+                    continue
+                }
+            }
+            qspec_fail(seg, sbuf_start, i, lno, raw, at_sol, at_eol, 0)
+            return
+        }
+        if (qspec == 5) {
+            if (c == " " || c == "\t" || c == "\013" || c == "\014") { i++; continue }
+            pat_ok = ((c == "&" && d == "&") || (c == "|" && d == "|") || c == "{") ? 1 : 0
+            qspec_fail(seg, sbuf_start, i, lno, raw, at_sol, at_eol, pat_ok)
+            return
+        }
+        if (c == "\"" && i + 2 <= n && substr(seg, i, 3) == "\"\"\"") {
+            if (qdepth == 0) lit_reset(0)
+            str_mode = "block"; break
+        }
+        if ((c == "r" || c == "b" || c == "c") && (i == 1 || !isword(substr(seg, i - 1, 1)))) {
+            if ((c == "b" || c == "c") && d == "\"") {
+                if (qdepth == 0) lit_reset(0)
+                str_mode = "plain"; i += 2; continue
+            }
+            if (c == "r" || (c == "b" && d == "r")) {
+                j = (c == "b") ? i + 2 : i + 1
+                k = j
+                while (k <= n && substr(seg, k, 1) == "#") k++
+                if (k <= n && substr(seg, k, 1) == "\"") {
+                    if (qdepth == 0) lit_reset(0)
+                    str_mode = "raw"
+                    raw_delim = repeat_hash(k - j)
+                    i = k + 1
+                    continue
+                }
+            }
+        }
+        if (c == "\"") {
+            if (qdepth == 0) lit_reset(0)
+            str_mode = "str"; i++; continue
+        }
+        if (c == "\047") {
+            if (qdepth == 0) lit_reset(1)
+            i = skipchar(seg, i, n)
+            if (emit) out = out " "
+            continue
+        }
+        if (qdepth > 0) {
+            if (c == "{") { qdepth++; i++; continue }
+            if (c == "}") {
+                qdepth--; i++
+                if (qdepth == 0) {
+                    if ((qspec == 2 || qspec == 4) && id == qspec_id0) {
+                        qspec++
+                    } else {
+                        val_end = 1; last_gt = 0; bare_ctrl = 0; no_if_head = 0
+                        if (qsup == 0) out = out " "
+                    }
+                }
+                continue
+            }
+            i++; continue
+        }
+        if (c == " " || c == "\t" || c == "\013" || c == "\014") {
+            if (emit) out = out c
+            i++; continue
+        }
+        min_nest = (id > 0) ? inest[id] : 0
+        hmin = (id > 0) ? ihsp[id] : 0
+        if (hsp > hmin) {
+            is_is = (c == "i" && d == "s" && (i + 2 > n || !isword(substr(seg, i + 2, 1)))) ? 1 : 0
+            hdr_remap_nest(hmin, 8, is_is ? 6 : 2)
+        }
+        top_kind = (hsp > hmin && h_nest[hsp] == nest) ? h_kind[hsp] : 0
+        if (!top_kind && (bk[nest] == 6 || bk[nest] == 7)) {
+            if (arm_cont(seg, i, n, c, d, (bk[nest] == 7) ? 1 : 0)) { bk[nest] = 3; val_end = 1 }
+            else { bk[nest] = 2; val_end = 0 }
+        }
+        if (c == "{") {
+            if (!impl_hdr[nest] && top_kind != 0 && top_kind != 4 && top_kind != 6 && val_end && h_ispat[hsp] == 2 && qspec == 0) {
+                if (out != "") { strip_emit(out, lno, raw); out = "" }
+                qspec = 4; qdepth = 1
+                qspec_id0 = id; qspec_nest0 = nest; qspec_hsp0 = hsp
+                qspec_mbcnt = mb_cnt; qspec_implcnt = impl_cnt; qspec_qsup = qsup
+                qspec_bdepth = bdepth; qspec_pdepth = pdepth; qspec_inattr = in_attr
+                qspec_emit = 0; qspec_line = lno; qspec_raw = raw
+                sbuf_clear(); sbuf_start = i
+                i++; continue
+            }
+            was_prov = prev_prov; was_catch = prev_catch; was_no_if = no_if_head
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; decl_pos = 0; in_ns = 0
+            if (in_attr != 3) in_attr = 0
+            new_bk = 0
+            if (impl_hdr[nest]) {
+                impl_hdr[nest] = 0; impl_cnt--
+            } else if (top_kind == 4) {
+                h_ispat[hsp] = 0
+                new_bk = 5; mb_cnt++
+            } else if (top_kind != 0 && val_end) {
+                if (h_ispat[hsp] == 3 || (top_kind == 6 && h_ispat[hsp] == 2)) {
+                    h_ispat[hsp] = 0
+                    new_bk = 5; mb_cnt++
+                } else {
+                    hdr_kind = top_kind
+                    hdr_pop_one()
+                    if (hdr_kind == 3) { new_bk = 2; mb_cnt++ }
+                }
+            } else {
+                if (top_kind != 0) h_ispat[hsp] = 0
+                if (was_prov) new_bk = 1
+                else if (was_catch) { new_bk = 2; mb_cnt++ }
+                else if (!top_kind && (bk[nest] == 5 || (bk[nest] == 2 && val_end))) { new_bk = 5; mb_cnt++ }
+            }
+            if (hsp > hmin) {
+                for (k = hmin + 1; k <= hsp; k++) {
+                    if (h_nest[k] == nest && h_kind[k] == 1) {
+                        h_kind[k] = (was_no_if == 1 || (was_no_if == 2 && k == hsp)) ? 2 : 7
+                    }
+                }
+            }
+            bdepth++
+            if (hsp > hmin || mb_cnt > 0 || impl_cnt > 0) {
+                nest++; bk[nest] = new_bk; impl_hdr[nest] = 0
+            } else if (nest > min_nest) {
+                for (k = min_nest + 1; k <= nest; k++) { delete bk[k]; delete impl_hdr[k] }
+                nest = min_nest; bk[nest] = 0; impl_hdr[nest] = 0
+            }
+            if (id > 0) ibrace[id]++
+            val_end = 0
+            if (emit) out = out c
+            i++; continue
+        }
+        if (c == "}") {
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; in_ns = 0
+            if (id > 0 && ibrace[id] == 1) {
+                str_mode = imode[id]
+                qdepth = iqdepth[id]
+                qsup -= qdepth
+                for (k = inest[id]; k <= nest; k++) { delete bk[k]; delete impl_hdr[k] }
+                nest = inest[id] - 1
+                for (k = ihsp[id] + 1; k <= hsp; k++) { delete h_kind[k]; delete h_nest[k]; delete h_ispat[k] }
+                hsp = ihsp[id]
+                mb_cnt = imbcnt[id]; impl_cnt = iimplcnt[id]
+                prev_decl = ipdecl[id]; prev_prov = ipprov[id]; prev_catch = ipcatch[id]; val_end = ivalend[id]
+                bare_ctrl = ibarectrl[id]; last_gt = ilastgt[id]; bdepth = ibdepth[id]; pdepth = ipdepth[id]; decl_pos = ideclpos[id]; in_attr = iinattr[id]
+                delete imode[id]; delete ibrace[id]; delete iqdepth[id]
+                delete inest[id]; delete ihsp[id]; delete imbcnt[id]; delete iimplcnt[id]
+                delete ipdecl[id]; delete ipprov[id]; delete ipcatch[id]; delete ivalend[id]
+                delete ibarectrl[id]; delete ilastgt[id]; delete ibdepth[id]; delete ipdepth[id]; delete ideclpos[id]; delete iinattr[id]
+                id--; no_if_head = 0; in_ns = 0
+                if (emit) out = out " "
+                i++; continue
+            }
+            if (id > 0) ibrace[id]--
+            if (bdepth > 0) bdepth--
+            did_pop = (nest > min_nest) ? 1 : 0
+            popped_bk = nb_pop(min_nest, hmin)
+            if (did_pop && hsp > hmin) hdr_remap_nest(hmin, 7, 8)
+            top_kind = (hsp > hmin && h_nest[hsp] == nest) ? h_kind[hsp] : 0
+            if (popped_bk == 5 && top_kind == 6) h_ispat[hsp] = 1
+            if (bdepth == 0 && pdepth == 0) {
+                in_attr = 0
+                decl_pos = (id == 0 && !top_kind && !impl_hdr[nest]) ? 1 : 0
+            } else {
+                decl_pos = 0
+            }
+            if (popped_bk == 1) { val_end = 0 }
+            else if (did_pop && bk[nest] == 3 && !top_kind) { bk[nest] = 6; val_end = 0 }
+            else { val_end = 1 }
+            if (emit) out = out c
+            i++; continue
+        }
+        if (c == "(" || c == "[") {
+            was_attr = in_attr
+            was_ispat = (top_kind > 0) ? h_ispat[hsp] : 0
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 0; decl_pos = 0; in_ns = 0
+            if (top_kind > 0) {
+                if (c == "(" && was_ispat > 0) h_ispat[hsp] = 1
+                else h_ispat[hsp] = 0
+            }
+            if (c == "(" && bdepth == 0 && pdepth == 0 && was_attr == 2) in_attr = 3
+            else if (in_attr != 3) in_attr = 0
+            if (bdepth == 0) pdepth++
+            new_bk = 0
+            if (c == "(" && (bk[nest] == 5 || (!top_kind && bk[nest] == 2) || top_kind == 4 || was_ispat > 0)) {
+                new_bk = 5; mb_cnt++
+            }
+            if (hsp > hmin || mb_cnt > 0 || impl_cnt > 0) {
+                nest++; bk[nest] = new_bk; impl_hdr[nest] = 0
+            }
+            if (emit) out = out c
+            i++; continue
+        }
+        if (c == ")" || c == "]") {
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = (c == "]") ? 1 : 0; last_gt = 0; val_end = 1; in_ns = 0
+            if (bdepth == 0 && pdepth > 0) pdepth--
+            nb_pop(min_nest, hmin)
+            top_kind = (hsp > hmin && h_nest[hsp] == nest) ? h_kind[hsp] : 0
+            if (bdepth == 0 && pdepth == 0) {
+                if (c == ")" && in_attr == 3 && id == 0 && !top_kind && !impl_hdr[nest]) decl_pos = 1
+                else decl_pos = 0
+                in_attr = 0
+            } else {
+                decl_pos = 0
+            }
+            if (emit) out = out c
+            i++; continue
+        }
+        if (c == ";") {
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 0; in_ns = 0
+            if (impl_hdr[nest]) { impl_hdr[nest] = 0; impl_cnt-- }
+            hdr_clear_nest(hmin)
+            if (bdepth == 0 && pdepth == 0 && id == 0) { decl_pos = 1; in_attr = 0 }
+            else decl_pos = 0
+            if (emit) out = out c
+            i++; continue
+        }
+        if (c == ",") {
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 0; decl_pos = 0; in_ns = 0
+            if (in_attr != 3) in_attr = 0
+            if (top_kind > 0) h_ispat[hsp] = 0
+            if (bk[nest] == 3 && !top_kind) bk[nest] = 2
+            if (emit) out = out c
+            i++; continue
+        }
+        if (c == "=" && d == ">") {
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 0; decl_pos = 0; in_ns = 0
+            if (in_attr != 3) in_attr = 0
+            hdr_clear_nest(hmin)
+            if (bk[nest] == 2 || bk[nest] == 4) bk[nest] = 3
+            if (emit) out = out "=>"
+            i += 2; continue
+        }
+        if (c == "-" && d == ">") {
+            prev_decl = 1; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 0; decl_pos = 0; in_ns = 0
+            if (in_attr != 3) in_attr = 0
+            if (top_kind > 0) h_ispat[hsp] = 0
+            if (emit) out = out "->"
+            i += 2; continue
+        }
+        if (c == "?" && d == "?") {
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 0; decl_pos = 0; in_ns = 0
+            if (in_attr != 3) in_attr = 0
+            if (top_kind > 0) h_ispat[hsp] = 0
+            if (emit) out = out "??"
+            i += 2; continue
+        }
+        if (c == "?") {
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 1; last_gt = 0; val_end = 1; decl_pos = 0; in_ns = 0
+            if (in_attr != 3) in_attr = 0
+            if (top_kind > 0) h_ispat[hsp] = 0
+            if (emit) out = out "?"
+            i++; continue
+        }
+        if (c == "|" && d == "|") {
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 0; decl_pos = 0; in_ns = 0
+            if (in_attr != 3) in_attr = 0
+            if (top_kind > 0) h_ispat[hsp] = 0
+            if (emit) out = out "||"
+            i += 2; continue
+        }
+        if (c == "|") {
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 0; decl_pos = 0; in_ns = 0
+            if (in_attr != 3) in_attr = 0
+            if (top_kind > 0) h_ispat[hsp] = (h_ispat[hsp] > 0) ? 1 : 0
+            if (emit) out = out "|"
+            i++; continue
+        }
+        if (c == ">" && d == "=") {
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 0; decl_pos = 0; in_ns = 0
+            if (in_attr != 3) in_attr = 0
+            if (top_kind > 0) h_ispat[hsp] = 0
+            if (emit) out = out ">="
+            i += 2; continue
+        }
+        if (c == ">") {
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 1; val_end = 0; decl_pos = 0; in_ns = 0
+            if (in_attr != 3) in_attr = 0
+            if (top_kind > 0) h_ispat[hsp] = 0
+            if (emit) out = out ">"
+            i++; continue
+        }
+        if (c == "." && d == ".") {
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 0; decl_pos = 0; in_ns = 0
+            if (in_attr != 3) in_attr = 0
+            if (top_kind > 0) h_ispat[hsp] = 0
+            if (emit) out = out ".."
+            i += 2; continue
+        }
+        if (c == "." || c == "#") {
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 0
+            if (top_kind > 0) h_ispat[hsp] = (h_ispat[hsp] == 1 || h_ispat[hsp] == 2) ? 1 : 0
+            if (in_attr == 2) { in_attr = 1; decl_pos = 1 }
+            else {
+                decl_pos = 0
+                if (in_attr != 3) in_attr = 0
+            }
+            if (emit) out = out c
+            i++; continue
+        }
+        if (c == "-") {
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 0; decl_pos = 0; in_ns = 0
+            if (in_attr != 3) in_attr = 0
+            if (top_kind > 0 && h_ispat[hsp] != 1) h_ispat[hsp] = 0
+            if (emit) out = out "-"
+            i++; continue
+        }
+        if (c == "@") {
+            was_decl_pos = decl_pos
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 0; in_ns = 0
+            if (top_kind > 0) h_ispat[hsp] = 0
+            if (bdepth == 0 && pdepth == 0 && id == 0 && was_decl_pos && !impl_hdr[nest] && !top_kind) {
+                in_attr = 1; decl_pos = 1
+            } else {
+                decl_pos = 0
+                if (in_attr != 3) in_attr = 0
+            }
+            if (emit) out = out "@"
+            i++; continue
+        }
+        if (isword(c)) {
+            j = i + 1
+            while (j <= n && isword(substr(seg, j, 1))) j++
+            prev = (i > 1) ? substr(seg, i - 1, 1) : ""
+            prev2 = (i > 2) ? substr(seg, i - 2, 1) : ""
+            prev_ok = (prev == "" || (!isword(prev) && (prev != "." || prev2 == ".") && prev != "#")) ? 1 : 0
+            if (prev_ok && c >= "0" && c <= "9") j = num_end(seg, i, j, n)
+            w = substr(seg, i, j - i)
+            was_decl = prev_decl; was_val = val_end; was_gt = last_gt
+            was_decl_pos = decl_pos; was_attr = in_attr; was_ns = in_ns; was_bare_ctrl = bare_ctrl
+            was_ispat = (top_kind > 0) ? h_ispat[hsp] : 0
+            prev_decl = 0; prev_prov = 0; prev_catch = 0
+            bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 1; decl_pos = 0; in_ns = 0
+            if (in_attr != 3) in_attr = 0
+            if (top_kind > 0) h_ispat[hsp] = 0
+            if (was_attr == 1) {
+                in_attr = 2; decl_pos = 1
+            } else if (was_ns && !was_val) {
+                in_ns = 1
+            } else if (prev_ok) {
+                pat_pos = (top_kind == 4 || (top_kind == 0 && (bk[nest] == 2 || bk[nest] == 5)) || was_ispat == 1) ? 1 : 0
+                if (w == "quote") {
+                    if (top_kind > 0 && was_ispat == 1) {
+                        h_ispat[hsp] = 2
+                    } else if ((top_kind == 0 || top_kind == 6) && !was_decl && !impl_hdr[nest] && bk[nest] != 5 && !(top_kind == 0 && bk[nest] == 2)) {
+                        qpend = 1; qpend_line = lno; qpend_raw = raw
+                        i = j; continue
+                    } else if (top_kind == 1 && !was_decl && !impl_hdr[nest] && bk[nest] != 5 && qspec == 0) {
+                        if (out != "") { strip_emit(out, lno, raw); out = "" }
+                        qspec = 1
+                        qspec_id0 = id; qspec_nest0 = nest; qspec_hsp0 = hsp
+                        qspec_mbcnt = mb_cnt; qspec_implcnt = impl_cnt; qspec_qsup = qsup
+                        qspec_bdepth = bdepth; qspec_pdepth = pdepth; qspec_inattr = in_attr
+                        qspec_emit = emit; qspec_line = lno; qspec_raw = raw
+                        sbuf_clear(); sbuf_start = j
+                        i = j; continue
+                    }
+                } else if (w == "if" && bk[nest] == 2 && was_val && !top_kind) {
+                    bk[nest] = 4; val_end = 0
+                } else if (is_hdr_kw(w)) {
+                    val_end = 0
+                    if (w == "for" && impl_hdr[nest]) {
+                        # `impl ... for` trait separator does not open a loop header.
+                    } else if (w == "requires" || w == "ensures") {
+                        if (top_kind == 0) hdr_push(5)
+                        else if (top_kind != 5) {
+                            if (top_kind == 1) h_kind[hsp] = 2
+                            hdr_push(5)
+                        }
+                    } else {
+                        if (w == "if") { hdr_push(1); no_if_head = 2 }
+                        else if (w == "match") hdr_push(3)
+                        else if (w == "for") hdr_push(4)
+                        else hdr_push(2)
+                    }
+                } else if (is_decl_mod(w) && was_decl_pos && bdepth == 0 && pdepth == 0 && id == 0 && !impl_hdr[nest] && !top_kind) {
+                    decl_pos = 1; val_end = 0
+                } else if (is_decl_kw(w) && was_decl_pos && bdepth == 0 && pdepth == 0 && id == 0 && !impl_hdr[nest] && !top_kind) {
+                    prev_decl = 1; val_end = 0
+                    if (w == "impl") { impl_hdr[nest] = 1; impl_cnt++ }
+                } else if (w == "catch") {
+                    if (bk[nest] != 5 && (!top_kind || (was_val && top_kind != 4))) { prev_catch = 1; val_end = 0 }
+                    else if (was_ispat == 1) h_ispat[hsp] = 2
+                } else if (w == "provide" && !pat_pos) {
+                    if (hsp > hmin) prev_prov = 1
+                    val_end = 0
+                } else if (w == "is") {
+                    if (hsp > hmin) {
+                        hdr_remap_nest(hmin, 1, 2)
+                        if (h_nest[hsp] == nest) top_kind = h_kind[hsp]
+                    }
+                    if (was_val || was_bare_ctrl == 2) {
+                        val_end = 0
+                        if (top_kind > 0) h_ispat[hsp] = 1
+                    } else if (top_kind > 0 && was_ispat == 1) {
+                        h_ispat[hsp] = 2
+                    }
+                } else if (w == "in" && top_kind == 4 && (was_val || was_gt)) {
+                    h_kind[hsp] = 2; val_end = 0
+                } else if (is_nonval_kw(w) && !(pat_pos && (w == "fail" || w == "try"))) {
+                    val_end = 0
+                    bare_ctrl = is_bare_ctrl(w)
+                    if (w == "namespace" && was_decl_pos && bdepth == 0 && pdepth == 0 && id == 0 && !impl_hdr[nest] && !top_kind) {
+                        in_ns = 1
+                    }
+                } else if (top_kind > 0 && was_ispat == 1 && !is_pat_nonhead(w, c)) {
+                    h_ispat[hsp] = 2
+                } else if (top_kind > 0 && was_ispat == 1) {
+                    h_ispat[hsp] = 1
+                }
+                if ((c >= "0" && c <= "9") || w == "true" || w == "false") no_if_head = 1
+            } else {
+                if (w == "is" && prev != "#" && hsp > hmin) {
+                    hdr_remap_nest(hmin, 1, 2)
+                    if (h_nest[hsp] == nest) top_kind = h_kind[hsp]
+                }
+                if (top_kind > 0 && was_ispat == 1 && (prev == "#" || !(c >= "0" && c <= "9"))) {
+                    h_ispat[hsp] = 2
+                }
+            }
+            if (emit) out = out w
+            i = j; continue
+        }
+        prev_decl = 0; prev_prov = 0; prev_catch = 0
+        bare_ctrl = 0; no_if_head = 0; last_gt = 0; val_end = 0; decl_pos = 0; in_ns = 0
+        if (in_attr != 3) in_attr = 0
+        if (top_kind > 0) h_ispat[hsp] = 0
+        if (emit) out = out c
+        i++
+    }
+    if (qspec > 0) {
+        if (sbuf_start <= n || at_eol) {
+            sbuf_n++
+            sbuf_text[sbuf_n] = (sbuf_start <= n) ? substr(seg, sbuf_start) : ""
+            sbuf_lno[sbuf_n] = lno; sbuf_raw[sbuf_n] = raw
+            sbuf_sol[sbuf_n] = (sbuf_start == 1 && at_sol) ? 1 : 0
+            sbuf_eol[sbuf_n] = at_eol
+        }
+        return
+    }
+    if (out != "") strip_emit(out, lno, raw)
+    if (at_eol && str_mode == "" && qdepth == 0 && !qpend) {
+        hmin = (id > 0) ? ihsp[id] : 0
+        top_kind = (hsp > hmin && h_nest[hsp] == nest) ? h_kind[hsp] : 0
+        if (!top_kind && bk[nest] == 6) bk[nest] = 7
+        if (!inblk) {
+            if (bare_ctrl) { val_end = 1; bare_ctrl = 0 }
+            if (!top_kind && bk[nest] == 3 && val_end) {
+                bk[nest] = 7; val_end = 0
+            }
+            if (bdepth == 0 && pdepth == 0 && id == 0 && !impl_hdr[nest] && !top_kind && (val_end || last_gt)) {
+                decl_pos = 1; in_ns = 0
+            }
+        }
+    }
+}
+AWK
+cat "$tmp/blood_strip.awk" > "$tmp/scan.awk"
+cat >> "$tmp/scan.awk" <<'AWK'
+function strip_emit(text, lno, raw) {
+    if (lno == last_bad_lno) return
+    if (text ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/ || text ~ /\.copy[ \t]*\([ \t]*\)/) {
+        last_bad_lno = lno
+        printf "%s:%d:%s\n", prev_file, lno, raw
+    }
+}
+FNR == 1 {
+    if (NR > 1) strip_finish()
+    strip_reset()
+    prev_file = FILENAME; last_bad_lno = 0
+}
+{
+    line = $0
+    if (qspec == 0) {
+        if (inblk && index(line, "*/") == 0) next
+        if (str_mode == "raw" && index(line, raw_delim) == 0) next
+        if (str_mode == "block" && index(line, "\"\"\"") == 0 && index(line, "${") == 0) next
+        if (str_mode == "str" && index(line, "\"") == 0 && index(line, "${") == 0) next
+        if (str_mode == "plain" && index(line, "\"") == 0) next
+        if (!inblk && qdepth == 0 && !qpend && id == 0 && hsp == 0 && mb_cnt == 0 && impl_cnt == 0 \
+            && !prev_decl && !prev_catch && str_mode == "" \
+            && index(line, "/*") == 0 && index(line, "quote") == 0 \
+            && index(line, "unsafe") == 0 && index(line, ".copy") == 0 \
+            && index(line, "\"") == 0 && index(line, "\047") == 0 \
+            && index(line, "->") == 0 \
+            && index(line, "{") == 0 && index(line, "}") == 0 \
+            && (bdepth > 0 || (pdepth > 0 && index(line, "(") == 0 && index(line, ")") == 0 && index(line, "[") == 0 && index(line, "]") == 0) || line ~ /^[ \t]*($|\/\/)/) \
+            && line !~ /(^|[^A-Za-z0-9_])(if|while|for|match|requires|ensures|catch|struct|enum|trait|service|impl|layer)([^A-Za-z0-9_]|$)/) next
+    }
+    strip_feed(line, FNR, line)
+}
+END {
+    if (NR > 0) strip_finish()
+}
+AWK
+: > "$tmp/blood_bad"
+if [ -s "$tmp/blood_files" ]; then
+    LC_ALL=C tr '\n' '\0' < "$tmp/blood_files" > "$tmp/blood_files_z" || exit 2
+    if [ -s "$tmp/blood_files_z" ]; then
+        LC_ALL=C xargs -0 awk -f "$tmp/scan.awk" < "$tmp/blood_files_z" > "$tmp/blood_bad" || exit 2
+    fi
+fi
+if [ -s "$tmp/blood_bad" ]; then
+    fail_head "unsafe / retired .copy() in Blood sources ($(wc -l < "$tmp/blood_bad" | tr -d ' ') line(s))"
+    show "$tmp/blood_bad" 20
+    printf '  fix: remove unsafe blocks; use .clone(), .to_owned(), or implicit copy instead of .copy()\n'
+else
+    ok "no unsafe or .copy() in Hemomix .blood sources"
+fi
+
+# 3. AppleDouble sidecars and scratch paths in the index.
+grep -E '(^|/)\._|^scratch/' "$tmp/files" > "$tmp/junk" || :
+if [ -s "$tmp/junk" ]; then
+    fail_head "AppleDouble/scratch files tracked ($(wc -l < "$tmp/junk" | tr -d ' ') file(s))"
+    show "$tmp/junk" 20
+    printf "  fix: git rm --cached <path>; add ._* and scratch/ to .gitignore\n"
+else
+    ok "no AppleDouble ._* or scratch/* files tracked"
+fi
+
+# 4. @deprecated in prod .blood outside vendor/.
+git -c core.quotepath=false grep --untracked -nI -F '@deprecated' -- '*.blood' \
+    ':(exclude)vendor/**' ':(exclude)tools/kaizen-check' ':(exclude)tools/kaizen-check-test.sh' \
+    > "$tmp/dep_raw" || [ "$?" -eq 1 ] || exit 2
+LC_ALL=C awk '
+function is_test(file) {
+    return file ~ /(_tests?|_spec)\.blood$/ || file ~ /(^|\/)tests\.blood$/
+}
+{
+    c = index($0, ":"); file = substr($0, 1, c - 1)
+    if (is_test(file)) next
+    print $0
+}
+' "$tmp/dep_raw" > "$tmp/dep_fail" 2>/dev/null || : > "$tmp/dep_fail"
+if [ -s "$tmp/dep_fail" ]; then
+    fail_head "@deprecated in prod .blood ($(wc -l < "$tmp/dep_fail" | tr -d ' ') line(s))"
+    show "$tmp/dep_fail" 20
+    printf '  fix: remove deprecated APIs in the same change, not accumulate debt\n'
+else
+    ok "no @deprecated in prod .blood"
+fi
+
+# 5. Unicode typographic dashes in tracked .md, .sh, and .blood (outside vendor/).
+: > "$tmp/dash_cand"
+for pat in '*.md' '*.sh' '*.blood'; do
+    git -c core.quotepath=false ls-files -- "$pat" ':(exclude)vendor/**' \
+        ':(exclude)tools/kaizen-check' ':(exclude)tools/kaizen-check-test.sh' \
+        >> "$tmp/dash_cand" || exit 2
+done
+: > "$tmp/dash_bad"
+if [ -s "$tmp/dash_cand" ]; then
+    LC_ALL=C sort -u -o "$tmp/dash_cand" "$tmp/dash_cand"
+    LC_ALL=C xargs awk '
+        /\342\200\223|\342\200\224/ {
+            printf "%s:%d:%s\n", FILENAME, FNR, $0
+        }
+    ' < "$tmp/dash_cand" > "$tmp/dash_bad" || exit 2
+fi
+if [ -s "$tmp/dash_bad" ]; then
+    fail_head "typographic dash in prose ($(wc -l < "$tmp/dash_bad" | tr -d ' ') line(s))"
+    show "$tmp/dash_bad" 20
+    printf '  fix: use ASCII hyphen-minus (-) or spaced hyphen; not em/en dash\n'
+else
+    ok "no typographic em/en dashes in tracked .md, .sh, or .blood"
+fi
+
+# 6. tracked Python outside vendor/, reported always and failing under --strict.
+grep -E '\.py$' "$tmp/files" | LC_ALL=C grep -v '^vendor/' > "$tmp/py" || :
+if [ -s "$tmp/py" ]; then
+    report_head "tracked .py files ($(wc -l < "$tmp/py" | tr -d ' ') file(s))"
+    show "$tmp/py" 20
+    printf '  fix: delete it or rewrite in Blood or POSIX sh\n'
+else
+    ok "no tracked .py files"
+fi
+
+if [ "$failed" = 0 ] && { [ "$strict" = 0 ] || [ "$reported" = 0 ]; }; then
+    exit 0
+fi
+if [ "$warn_only" = 1 ]; then
+    printf '\nkaizen-check: %s hard, %s reported (warn-only, exit 0)\n' "$failed" "$reported"
+    exit 0
+fi
+printf '\nkaizen-check: %s hard, %s reported\n' "$failed" "$reported"
+exit 1

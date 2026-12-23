@@ -33,12 +33,14 @@ The Blood `pkg/ui`, `pkg/ui/app`, and `pkg/abi` sources used by the mixer live i
 
 ```sh
 blood test
+blood test --engine native
 blood check
 blood lint
+sh tools/kaizen-check --strict
 blood build hemomix.main -o hemomix
 ```
 
-`blood test` runs the DSP, meter, limiter, summing, WAV, scene JSON, and mixer UI state tests, including seeded property tests.
+`blood test` runs the DSP, meter, limiter, summing, WAV, scene JSON, and mixer UI state tests, including seeded property tests. `sh tools/kaizen-check --strict` is the POSIX hygiene gate (leaks, Blood style, index junk, no tracked Python outside `vendor/`). CI also runs `blood test --engine native`.
 
 ## CLI
 
